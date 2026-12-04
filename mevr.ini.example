@@ -1,0 +1,863 @@
+; Mirror's Edge VR - optional settings
+;
+; Rename this file to  mevr.ini  and leave it beside d3d9.dll in the game's Binaries folder.
+; Install d3d9.dll, openxr_loader.dll and mevr.ini together beside MirrorsEdge.exe.
+;
+; It is also read from %LOCALAPPDATA%\MirrorsEdgeVR\ (beside mevr.log) if you would rather not
+; put files in the game folder. Beside the DLL wins if both exist, and the log names the file
+; it actually read.
+;
+; With no file present every setting keeps its compiled default.
+;
+; Hold Y for one second to open VR settings. The game pauses and the controllers navigate
+; the black/green panel. A short Y press still performs the game's weapon action.
+; Changes save to this file; restart-only settings are labeled in the menu.
+;
+; D3D9Ex is the exception, and cannot be otherwise: a graphics device's type is fixed when it
+; is created, so there is no moment later at which a key could change it.
+;
+; Every line is reported in the log at startup - applied, or rejected with the reason. A
+; misspelt key is never silent:
+;
+;     [cfg] ...the full path of the file it read, so there is never any doubt which one...
+;     [cfg]   FrameCap = unlimited
+;     [cfg]   unknown key 'FrmeCap' - ignored
+;     [cfg] 1 applied, 1 ignored. Hotkeys still override anything set here.
+;
+; Binaries is safe. TdGame\Config is NOT - Mirror's Edge hash-checks the files in there and
+; refuses to start when they are edited, which cost two runs to learn. Nothing in this file
+; belongs anywhere near it.
+
+
+; ---------------------------------------------------------------- debugging
+
+; Off by default: no diagnostic overlay or debug hotkeys. Detailed Logging is
+; separate and remains on through the hand, arm-swing and parkour logging flags.
+;
+; Three keys stay live, because none of them is a diagnostic and each one leaves you stuck
+; if it is missing:
+;
+;   PAGE UP      recentre the view. A headset put on at an angle needs this, and needs it
+;                more with debugging off, since nothing else can correct the seating.
+;   PAUSE (hold) close the game cleanly, so the engine writes its save.
+;   F6           rescan for the view matrix. Stereo arms itself, but if it gives up it says
+;                "press F6 by hand" - so the key has to still be there to press.
+;
+; Everything else - the overlay, the stereo strength and IPD controls, the animation locks,
+; the frame cap, the capture and occlusion experiments - is off.
+Debug = off
+
+; Hide the previously captured camera-style glow/ring/starburst materials.
+; Smoke, birds, atmospheric sun haze and bloom remain enabled. Restart to apply.
+LensFlares = off
+; Broad removal is separate: leave off while diagnosing the apparent sun reflection.
+; Enabling this disables all active native lens-flare components when LensFlares is off.
+NativeLensFlareSuppression = off
+; Duplicate recognized Canvas menu/HUD draws into both eyes, including clipping.
+StereoUI = on
+; Native pop-ups/tutorial text/menu scale about each eye's center. Height moves up.
+GameUIScale = 0.65
+GameUIHeight = 0
+; Native aiming dot/crosshair, independent of motion hands or controller type.
+ShowReticle = off
+; Keep the flat game's draw and LOD distances while the mod widens the engine's culling FOV.
+; Off lets the wide FOV shrink them about 1.6x: the sky dome stops drawing (stacked hands
+; and smears across the sky) and distant scenery pops in sooner. May gain a little FPS.
+FlatDrawDistance = on
+; Auto selects the controller being used; gamepad suspends motion features.
+; Hold Y opens VR settings on either controller. Other gamepad buttons stay native.
+ControllerMode = auto
+; Original speed at 1.0; multiplier range 0.25..2.0.
+TurnMode = smooth
+SmoothTurnSpeed = 1.0
+; One turn per deflection. Return the stick to center to turn again.
+SnapTurnAngle = 45
+
+
+; ---------------------------------------------------------------- Phase 1 motion hands (experimental)
+;
+; The pose-input foundation is under active development. MotionHands currently samples the
+; controller grip poses and drives Faith's hands during supported movement states.
+; MotionHandsDebug adds bounded pose validity/tracking transitions and a five-second report of
+; grip/aim positions relative to the headset to mevr.log.
+
+MotionHands = on
+
+; Gun hand/aim, active only with MotionHands. Every firearm (see GunTracking below)
+; follows the holding hand; shots start at the muzzle along the model's barrel axis.
+; Reload/throw/holster and parkour return arms to the game. With GripToGrip, the
+; first squeeze enables release-to-drop. Look at an eligible pistol within 2 m,
+; then squeeze either grip to equip it in that hand; its trigger fires. A blue
+; box marks the selectable pistol. Walls, empty guns and pickup cooldown block it.
+; Ground pickup waits 0.25 s; a fresh squeeze also opens a 0.4 s close catch window
+; within 18 cm of that hand. Release while moving to throw with controller velocity
+; and spin. Grip-acquired pistols are already armed for release-to-drop.
+; Set off to restore game-owned weapon poses and disable spatial pickup.
+PistolHands = on
+; Tracked gun handling (docs/GUN_HANDLING.md). GunTracking puts every firearm on the tracked
+; system - pistols, Taser, SMGs, rifles, the Minimi, both shotguns and the Barrett; off keeps
+; only Colt1911/Glock18c, as before. Squeeze the free grip at the fore-end to aim with two hands.
+; GunCycle: after each shot, pump the shotguns and work the Barrett's bolt by hand before the
+; trigger fires again; off cycles them automatically.
+; GunWeight (how far heavy guns lag behind the hand; 0 = none), GunRecoil (visible kick) and
+; GunHaptics (shot rumble, also scaled by HapticStrength) are percentages, 0..200.
+; EnemyGunDrops: every enemy carrying a grabbable gun drops it on death (the game normally
+; decides per enemy type and difficulty, and many drop nothing). Works with Guns off too.
+; ScopeZoom: the Barrett scope's magnification, 1.5 to 16 (default 4).
+; DualWield: with a pistol drawn, reach the other hand to a pistol on the floor and squeeze
+;   grip to hold a second one. That hand's trigger fires it; letting go of its grip throws it.
+;   (While a second pistol is in the left hand, left trigger no longer crouches.)
+; KeepEmptyGuns: an empty gun stays in your hand instead of the game dropping it 1.5 s after the
+;   last round; release the grip to drop or throw it. An empty trigger pull clicks.
+; DefaultGunHand: which hand receives guns from Y pickup and disarms (right or left).
+;   Physically reaching out and grabbing a gun with grip still puts it in the hand that grabbed it.
+; In the VR menu: Hands and movement > Guns.
+GunTracking = on
+GunCycle = on
+GunWeight = 100
+GunRecoil = 100
+GunHaptics = 100
+DualWield = on
+KeepEmptyGuns = on
+DefaultGunHand = right
+ScopeZoom = 4
+EnemyGunDrops = on
+; Diagnostic headset pickup cone, target boxes, hand catch zones and rejection reason.
+; Blue ready-to-pick-up boxes remain visible with this off. Insert controls stereo.
+PickupDebug = off
+; Gun-only wrist calibration (Debug + MotionHands): CTRL+DOWN tips toward the
+; pinky, CTRL+UP tips back; CTRL+LEFT/RIGHT turn left/right, 5 degrees per press.
+; Hold CTRL+SHIFT with LEFT/RIGHT or UP/DOWN to move the gun in 5 mm steps.
+; CTRL+SHIFT+PAGE UP/DOWN moves it forward/back. Only the currently holding hand
+; is adjusted, and only while a supported pistol is equipped. The overlay names
+; that hand and shows angles, F/R/U position and save status.
+; Legacy calibration is imported from %LOCALAPPDATA%\MirrorsEdgeVR\mevr-gun.ini
+; under [PistolLeft] and [PistolRight]: WristDownDegrees, WristRightDegrees
+; (-90..90), ForwardMm, RightMm, UpMm (-200..200). The previous [Pistol] angles
+; initialize both hands on migration. New edits save to the GunLeft/GunRight keys below.
+
+; Melee, with MotionHands + GripToGrip.
+; PunchMode = physical: close a hand into a fist and hit the enemy with it. The hit is
+; your fist reaching their body (their skeleton as the game draws it), moving into them
+; at PunchSpeed or faster. Speed is your real arm's speed in the room, so running into
+; someone with a fist out is not a punch. A slow touch spends the stroke; pull the fist
+; back clear (or open it) before the next punch counts. Damage is the game's own punch.
+; Works with either free hand, also while the other hand holds a gun.
+; PunchMode = gesture: the older thrust gesture that asks the game for its canned attack
+; (unarmed only; every fourth accepted attack within 0.75 s is the two-hand shove).
+; Holding either grip blocks arm-swing running and the hands-up jump gesture.
+; Unarmed disarm: extend both hands forward, then squeeze both grips within
+; 0.25 s. Only attempts a disarm if the game's normal target checks accept it.
+MotionPunch = on
+PunchMode = physical
+; m/s, 1-6.
+PunchSpeed = 2.0
+; A thrown gun damages the enemy it strikes, once per throw, if it is still moving at
+; ThrowHitSpeed (m/s, 1-15) or faster. A lob that bumps someone does nothing.
+ThrownWeaponHits = on
+ThrowHitSpeed = 3.5
+MotionHandsDebug = on
+
+
+; ---------------------------------------------------------------- freeing the two grips
+;
+; On a Touch pair every button is already spoken for, and the two grips are the only controls
+; that reach jump and quick turn. Anything that wants the grips for itself has to move those two
+; actions first. These are the two settings that do it, kept separate because they answer
+; different questions.
+;
+; StickJumpTurn puts jump on the right stick pushed UP and quick turn on the right stick pushed
+; DOWN. It costs the pad's pitch axis, which is the one stick action a headset already does
+; better - your head carries the pitch, and the game's own pitch is fought all frame by the view
+; path anyway. Nothing else moves: turn stays on the right stick's X, and the grips keep working
+; too, so with this on alone there are simply two ways to do each action.
+;
+; GripToGrip hands the grips to the hand instead: squeeze to close Faith's fingers, let go to
+; open them. While it is on the grips no longer reach the game at all - a hand closing around
+; nothing must not also jump - so it needs StickJumpTurn, and turns it on for you if you forgot.
+; Turning StickJumpTurn on by itself is fine and changes nothing else.
+;
+; The hand closes proportionally, not on a threshold: half a squeeze is a half-closed hand. The
+; fist itself was captured from Faith's own first-person run cycle, so it is the pose her
+; animators authored for this mesh, thumb included, rather than something approximated here.
+;
+; Each hand is independent, and both stand down wherever the game poses the hands itself - a
+; ledge, a pipe, a zipline, a melee - so a squeeze never fights an authored grab.
+
+StickJumpTurn = on
+GripToGrip = on
+
+
+; ---------------------------------------------------------------- arm swing locomotion
+;
+; Swing your arms to run and raise both hands to jump. Requires MotionHands.
+; The menu bundles the jump gesture with ArmSwing. Physical crouching remains optional.
+;
+; ArmSwingDebug is the one that produces the data - a line a second, to mevr.log. Leave both off
+; unless you are helping with the measurement.
+;
+; Hotkey: NUMPAD * toggles ArmSwing.
+
+ArmSwing = on
+ArmSwingDebug = on
+
+; The two gestures, independently switchable because they fail differently.
+;
+; Jump needs BOTH hands clearly above your head - one hand never gets there during a swing, so
+; the gesture cannot be produced by accident while running.
+;
+; Crouch measures your head against a standing height it works out for itself over the first
+; couple of seconds. PAGE UP re-seeds it, so recentre while standing. Turn it off if you play
+; seated: a seated baseline makes leaning forward look like a crouch.
+;
+; Turning Crouch off still leaves the swing suppressed while you squat - that is not this
+; setting, it is the metric refusing to read a dropping head as arm motion.
+
+ArmSwingJump = on
+ArmSwingCrouch = on
+
+; ---- Parkour feel (docs/STRIDE_FEEL_PLAN.md, Phase A) ----
+;
+; Implemented and unit-tested, NOT yet verified in a headset. All of it needs ArmSwing except
+; the vibration, which needs MotionHands. The VR menu has these under Hands and movement >
+; Parkour feel; the per-cue vibration switches, SwingCoast and SwingHoldFraction are INI-only.
+;
+; JumpMode: thrust | overhead | button.
+;   thrust   - swing both arms UP fast (both hands over about 1.2 m/s, together about 2 m/s)
+;              from any height. Raising both hands over your head still works too.
+;              A thrust while you are falling or landing is kept for 0.15 s and pressed the
+;              moment you are on the ground again.
+;   overhead - only the older raise-both-hands-over-your-head gesture.
+;   button   - no jump gesture. Right stick up (and the grip, if GripToGrip is off) always jumps.
+JumpMode = thrust
+
+; JumpConfirm: on (default) = the jump gesture only arms while you hold A (right controller), and
+; the jump happens when you let go of A. Hold A when you are ready, swing up, release to jump.
+; A quick tap of A with no swing is still the game's Use. Stops runs and reaches jumping by
+; accident. off = the gesture jumps on its own, as before. Right stick up always jumps.
+JumpConfirm = on
+
+; SwingEffort: how much arm speed running needs, 0.5..1.5. 0.5 needs half (seated or low
+; energy), 1.5 needs half as much again. 1 is the measured standing calibration.
+SwingEffort = 1
+
+; StickWalkOnly: STRIDE-style locomotion. When on (default), the left thumbstick caps at walk
+; speed (0.68, below the 0.784 sprint gate) so stick walks/steers and pumping your arms sprints.
+; Turn off to allow full-speed sprinting from the left stick alone.
+StickWalkOnly = on
+
+; SlideRateGate: crouch and slide only when your head drops quickly (the crouch distance within
+; 0.3 s). Off by default so squatting at any speed triggers crouch/slide; turn on to ignore slow dips.
+SlideRateGate = off
+
+; SwingCoast: on the ground, stopping your arms runs your speed down to a walk over about a
+; second instead of stopping at once; in the air you keep it. Pulling the stick back still stops
+; you instantly. SwingHoldFraction (0.5..0.9) is how far your swing may drop below the sprint
+; threshold before sprint ends; 0.65 holds top speed with less effort than before (0.77).
+SwingCoast = on
+JogStride = on
+SwingHoldFraction = 0.65
+
+; Controller vibration, 0..2 (0 = off, 1 = normal, 2 = double, capped at full strength), and
+; one switch per cue: grabbing a ledge or pipe, starting a wall run, landing (stronger for
+; bigger drops), riding a zipline, and an optional light tick on every arm swing.
+HapticStrength = 1
+HapticGrab = on
+HapticWallRun = on
+HapticLanding = on
+HapticZipline = on
+HapticStroke = off
+
+; BodyVisibility: hands | forearms | full. STRIDE-style hands-only body. Needs MotionHands; with
+; motion hands off the game shows its normal body. Cosmetic only: gameplay, collision and
+; animation are unchanged. Implemented and unit-tested, NOT yet verified in a headset.
+;   hands    - only Faith's hands render; her first-person torso and legs are hidden.
+;   forearms - hands and forearms.
+;   full     - the game's normal first-person body.
+; In the VR menu: Hands and movement > Body visibility.
+BodyVisibility = hands
+; ShoulderDetach: on | off. Diagnostic. off stops the mod borrowing the game's RootControl and
+; CameraJoint control slot to detach the shoulders (hands then stay on the game's shoulders).
+ShoulderDetach = on
+; ViewAnchor: body | game. Default body: places the VR view from Faith's collision capsule plus
+; learned standing offsets instead of the animated CameraJoint bone (blends smoothly to existing
+; pipe/ledge/bar anchors and cutscenes). Set to game for the legacy camera-plus-patches path.
+; In the VR menu: Comfort > Body-anchored view.
+; ViewAnchor = body
+
+; ---- Parkour assists (Experimental, docs/STRIDE_FEEL_PLAN.md Phase B) ----
+;
+; Experimental engine-side and gesture assists, ALL OFF by default until headset-verified.
+; Also available in the VR menu under Hands and movement > Parkour feel > Parkour assists (exp).
+;
+; JumpPower: scale the jump impulse by upward thrust speed (0.90..1.20x). Requires ArmSwing.
+; WallJumpAssist: blend head-forward and wall-away into the stick during WallRunJump when idle.
+; OneHandMantle: allow PK.44 ledge pull-up with a single anchored hand at 1.5x ParkourPullUpDrop.
+; ClimbSmoothing: critically-damped smoothing (~65 ms) on pipe direct-drive vertical writes.
+JumpPower = off
+WallJumpAssist = off
+OneHandMantle = off
+ClimbSmoothing = off
+
+; ---- Comfort extras, vignette, seated mode, heading and gesture hints (Phase C) ----
+;
+; Vignette, SeatedMode and GestureHints are under Comfort > Comfort extras; MoveHeading and
+; Southpaw are under Controllers and turning.
+;
+; SpeedVignette: off | low | medium | high (or 0..0.85). Darkens screen edges at high speed.
+; FallVignette: off | on. Darkens screen edges during fast downward falls.
+; SeatedMode: off | on. Suppresses physical head-drop crouching while seated (trigger still crouches).
+; StandingEyeHeightM: 0 (unset/auto-seed) or 0.80..2.30. Calibrated standing eye height in metres (STAGE).
+; FloorHeightAlign: on | off. Applies bounded 1:1 STAGE floor eye offset in Standing mode.
+; StandingHeightTrimMm: -250..200. Manual vertical fine-tune in Standing mode (mm, 10 mm menu steps).
+; SeatedHeightOffsetMm: -350..250. Independent manual vertical offset in Seated mode (mm, 10 mm menu steps).
+; CrouchDropFraction: 0 (fixed 0.25 m) or 0.10..0.25. Fraction of standing height to crouch/slide (clamped 0.16..0.35 m).
+; MoveHeading: head | controller. Head moves where you look; controller follows your locomotion hand
+;   (with automatic fallback to head heading if tracking drops or the hand points near vertical).
+; Southpaw: off | on. Swaps left and right thumbsticks on Quest controllers.
+; GestureHints: on | off. Contextual one-time gesture hints that retire on first success.
+; HintsRetired: bitmask (0..63) of retired gesture hints; 0 shows all hints once.
+SpeedVignette = off
+FallVignette = off
+SeatedMode = off
+StandingEyeHeightM = 0
+FloorHeightAlign = on
+StandingHeightTrimMm = 0
+SeatedHeightOffsetMm = 0
+CrouchDropFraction = 0.15
+MoveHeading = head
+Southpaw = off
+GestureHints = on
+HintsRetired = 0
+
+; ---- Parkour: hands on the wall (PK.1) ----
+;
+; Hand-over-hand along a ledge, the way VR climbing games do it: squeeze a grip and that hand is
+; anchored to the world, so moving it moves your BODY by the inverse. Pull your hands left and
+; you travel right. Release one hand, move it, grab again, and the anchor switches to it.
+;
+; Because the game shimmies at one fixed speed rather than letting us place the body, this runs
+; as a servo - it measures how far the body ACTUALLY moved and drives the stick until that
+; matches how far you pulled. Pull faster than about 0.6 m/s and the body lags, then catches up.
+;
+; Lateral is measured against the player's own left/right, not a fixed room axis, so turning
+; around in your room does not reverse the controls. Deliberately capped below full stick
+; deflection: on a pipe, full deflection is a different move (the slide), and the ledge looks the
+; same way. The physical stick keeps sole access to the extreme and overrides this when touched.
+;
+; Turning this on also stands the arm-swing gestures DOWN whenever the player is on a ledge,
+; pipe or bar. That is not optional tidiness: the crouch gesture asserts the same input as
+; letting go, and hands-overhead is the resting posture of someone hanging from a ledge.
+Parkour = on
+
+; A gripping hand within reach of the ledge is handed back to the GAME's own hang pose, which
+; already places it correctly with the fingers over the edge. Releasing gives the hand back to
+; the controller. Gripping in open air still closes a fist on nothing, which is why this is gated
+; on proximity and not on the grip alone.
+ParkourLedgeSnap = on
+
+; Moving a GRIPPED hand up or down moves the view with it, 1:1 - the axes the body cannot travel
+; on while hanging, so the camera answers them alone.
+;
+; The vertical accumulates motion rather than measuring a position, which is what makes a grab
+; move the view by nothing: the frame the anchor hand changes has no previous sample to
+; difference against, so it contributes an exact zero. The cost is that an integrator has no
+; restoring force - push a hand down while gripped, release, raise it, grip again, and the offset
+; is kept - so a long hang can walk the view above the body. Clamped, and reset on leaving.
+ParkourCamLeadUp = on
+
+; The same idea fore/aft - push the wall away and a hanging body swings back - but measured from
+; the last grab rather than accumulated, so each grab settles the view back to a true depth.
+;
+; Not a style choice: integrated, this axis ratchets you INTO the ledge, because a shimmy pull
+; brings the hand back toward the body every stroke and nothing gives it back. Fore/aft has a
+; hard boundary a few centimetres away and the vertical does not, which is the whole reason the
+; two axes are built differently.
+ParkourCamLeadFwd = on
+
+; PK.7. While direct drive is writing the pawn's position, hand the stick the direction the
+; player is travelling instead of pinning it at zero.
+;
+; Not a movement input - the position writes win outright, measured at 0.00 UU/frame of fight
+; over 26 reports. It is a QUESTION. The game answers it by advancing MoveLedgeLocation when
+; there is more ledge, and by populating PendingShimmyCornerAnimation when there is a corner,
+; and it does neither while the stick is silent. With the stick silent, every end-of-ledge and
+; corner guard in the mod is inert: bFoundLedge never went false 903 UU out over open air, the
+; corner field read None on all 194 samples of a run, and the stall detector keys off a stick
+; this mode holds at zero.
+;
+; The blocker that stops you climbing past the end arms itself only after it has SEEN
+; MoveLedgeLocation advance. If asking turns out not to populate it, nothing blocks and you get
+; today's behaviour rather than a player frozen against a wall that is not there.
+;
+; CAPS LOCK toggles it live.
+ParkourAskTheGame = on
+
+; ---- Letting go of a ledge, and the moment before you have hold of one (PK.42 / PK.43) ----
+;
+; A hold does not begin with you reaching for anything. The game's animation puts both hands on
+; the ledge, the mod measures that pose and hands the arms back - and at that instant your real
+; hands are wherever your real arms are, which is usually at your sides. So you hang in front of
+; a wall holding nothing. Two settings deal with the two halves of that.
+;
+; ParkourLetGoDrops: once you have actually held a ledge or pipe, holding it with no hands
+; presses crouch, which is the game's own let-go, and you fall. BEFORE the first grab nothing
+; drops you - hang there and look around for as long as you like. That grace period reopens at
+; every handback: a new ledge, a new pipe, the far side of a corner, and after a pipe's
+; down-then-up dismount probe finds nowhere to go.
+ParkourLetGoDrops = on
+
+; How many consecutive frames with nothing on the hold before it drops you. Do not set this low:
+; hand over hand is a sequence of releases, and human timing leaves both hands open for a frame
+; or two across a swap. 12 is about a fifth of a second. Range 4..120.
+ParkourLetGoFrames = 12
+
+; ParkourSwipeJump: on a vertical pipe, swipe a holding hand sideways and let go to jump the
+; other way - the hands are the anchored thing, so swiping right carries you left. One hand
+; holding decides on its own; if BOTH are holding they must have swiped the same way, because
+; there is no reading of "the hands went opposite ways" that means a confident sideways jump.
+;
+; It asserts a stick DIRECTION as well as jump, not a bare jump - a bare jump takes its heading
+; from where the camera points and would ignore the swipe entirely. The stick is read in the
+; controller's yaw frame, which this mod writes from your head, so "left" means your left however
+; you are facing. Looking a long way off the pipe is the case that still misbehaves: your left
+; then points along the wall rather than off it. The log prints the head-vs-pawn yaw at every
+; firing so that can be fixed from measurements rather than guesses.
+ParkourSwipeJump = on
+
+; Lateral hand speed that counts as a swipe, m/s. Lower catches gentler flicks and risks reading
+; an ordinary hand-over-hand reach as one. Range 0.3..5.0.
+ParkourSwipeSpeed = 1.2
+
+; ---- The horizontal bar (PK.46 / PK.47) ----
+;
+; The bar is the one surface where the game already does the physics properly: TdMove_Swing runs
+; a real damped pendulum whose length it will tell you, and a logged swing decayed with a 2.1 s
+; period against the 2.20 s that 2*pi*sqrt(1.2/9.81) predicts. So the mod takes the hands and the
+; gesture and leaves the physics alone.
+;
+; ParkourSwingPump: hanging from a bar with BOTH hands anchored, pumping your hands fore and aft
+; drives the stick the pendulum takes as input - so the swing speed is the game's own, not a
+; number this mod invented. Letting go of a bar with no hands presses JUMP rather than crouch,
+; because a swing's whole purpose is the launch at the end of it.
+ParkourSwingPump = on
+
+; How far the hands must travel fore/aft for full stick deflection, in metres. Range 0.08..1.00.
+ParkourSwingPumpFull = 0.15
+
+; Which way round the pump reads. -1 is the anchored-hand inversion the ledge servo also runs on:
+; the hands are the fixed thing, so pushing them forward carries the body back. +1 follows the
+; hands directly. If pumping kills the swing instead of building it, this is the setting - flip
+; it rather than fighting the gesture.
+ParkourSwingPumpSign = -1
+
+; ParkourBarWrap: fallback for how far below the bar's line a closed hand sits, in Unreal units.
+; Normally unused - the real figure is measured from the game at the bottom of the swing, where
+; the pendulum is at rest and the animation is displacing nothing, and comes out around 65. This
+; only applies if that measurement never lands. Range 0..63 includes the tested fallback
+; while keeping it below the measured bar offset.
+ParkourBarWrap = 63
+
+; ParkourBarShimmy: move your anchored hand sideways to travel along the bar. Nothing readable
+; gives a bar's extent - this level places no TdSwingVolume at all - so the mod does not try to
+; know where the ends are. It asks with the stick and watches SwingLocation slide along
+; BarDirection; when that stops advancing, the bar has stopped and the game clamps you. The same
+; ask-rather-than-know the ledge's end detection is built on.
+ParkourBarShimmy = on
+
+; Sideways hand travel for full deflection along the bar, metres. Range 0.05..1.0.
+ParkourBarShimmyFull = 0.25
+
+; ParkourSwingExitBoost: scales TdMove_Swing::ExitVelocityModifier, which the game reads as
+; 600.00 and multiplies its own swing launch by.
+;
+; ⚠️ This is a cheat, and the only one on any parkour surface - everything else reproduces what
+; the game does rather than changing it. It exists because measured exit speeds of 575-772 UU/s
+; were not enough to clear the gap, and the alternative was this file computing launch velocities
+; on the one surface where the game's own pendulum is provably correct.
+;
+; 1.0 writes nothing and restores the original. Range 0.5..4.0, linear, so overshoot halves
+; cleanly. The session's true original is latched on the first swing and never re-read from a
+; value the mod has written - an earlier version did, and compounded 600 to 6834 over seven
+; swings.
+ParkourSwingExitBoost = 1.5
+
+; ParkourPullUp: hanging from a ledge with BOTH hands anchored, push both controllers down and
+; the climb axis is asserted for you - the physical action of pushing off an edge, instead of
+; reaching for the stick. It measures each hand's height relative to your own head, so squatting
+; to look at the drop RAISES that number and cannot trigger it. The physical stick wins the
+; instant you touch it.
+ParkourPullUp = on
+
+; How far both hands must fall below their recent highest position, in metres. The baseline rises
+; to a new high at once and forgets slowly, so this is "a deliberate push down", not "your hands
+; are low". Range 0.05..0.60. Watch the PULLUP row in the overlay to tune it - it shows each
+; hand's live drop against this threshold.
+ParkourPullUpDrop = 0.20
+
+; ParkourGhostHands: at the moment control is handed back, the pose the game just left on the
+; ledge is frozen and drawn translucently where it stands. Your own hands stay yours to move;
+; the ghost marks the ledge and shows what holding it looks like, so reaching into it and
+; squeezing is obvious rather than a guess. It clears the instant you actually hold on.
+;
+; It is a copy of the POSE, drawn as the hand's own twenty bones with thickness - not a second
+; copy of the arm mesh, which would mean re-issuing the game's skinned draw with a frozen bone
+; block and is not something this build can identify in the draw stream yet.
+ParkourGhostHands = on
+
+; How solid the ghost is, 0..255. Low enough to see the wall through, high enough to aim at.
+ParkourGhostAlpha = 110
+
+; Drawn half-thickness of one ghost bone, in Unreal units - roughly a finger's radius. 0.1..10.
+ParkourGhostRadius = 0.9
+
+; Dense parkour diagnostics: a per-frame trace of every corner, the ledge-offset watcher, and
+; the CanShimmy-vs-heuristic comparison. A VERY large log - the corner trace alone was a fifth of
+; one run's lines - so on only while you are chasing something.
+ParkourDebug = on
+
+; One-shot dump of every authored parkour-geometry class in the level, with instance counts and
+; positions. Off, and it should stay off unless you are asking that question: it walks the whole
+; object table twice and STALLS the game for about a second. Enabled, it waits for a quiet moment
+; - in a level, off the wall, a minute in - because the first version fired on the first ledge
+; grab and broke it.
+;
+; It has already answered its question. This level has one TdLedgeWalkVolume, 19000 UU away, and
+; no authored class for grab-ledges at all.
+ParkourGeomCensus = off
+
+; The shimmy animation carries 55 degrees of camera pitch and 10 of roll on its own schedule.
+; This forces LockAnimPitch/Roll/Yaw while on a wall and restores whatever you had set on the
+; way out, so the view answers your hands rather than the animation.
+ParkourLockAnim = on
+
+; EXPERIMENTAL. Writes the pawn's position directly and stops driving the stick at all, so the
+; game never plays a shimmy animation - movement, camera and arms all follow your hands.
+;
+; This writes a value the grab move also computes for itself, which is the pattern that has
+; broken falls and landings elsewhere in this project. It stands down on any state change, on an
+; oversized step, and when the game stops reporting a ledge under you, and it never writes the
+; vertical axis - so the worst failure moves you along a wall rather than off it. SCROLL LOCK
+; toggles it live.
+ParkourDirectBody = on
+
+
+; ---------------------------------------------------------------- frame pacing
+
+; Menu choices: 30 / 36 / 60 / 72 / 90 / 120 / 144 / unlimited. Default unlimited.
+;
+; unlimited (or 0) disables the engine's frame smoothing cap, rather than raising it. The
+; game then renders as fast as the headset takes frames: OpenXR's xrWaitFrame, called once
+; per game frame, paces it to the headset's refresh (90 Hz on a Quest over Steam Link), so
+; no number has to match the headset. A fixed cap below the refresh (72 against 90 Hz) makes
+; the runtime reproject every frame it misses.
+;
+; A number 20..1000 caps the engine as before. What matters then is whether it divides the
+; headset's refresh EXACTLY: a frame held for 2 display periods every time is smoother than a
+; faster rate held for 2 then 3. At 120 Hz that means 60; at 144 Hz it means 72. Press
+; NUMPAD7 in game and the log reports the ratio for the headset actually attached.
+FrameCap = unlimited
+
+
+; ---------------------------------------------------------------- animation locks
+;
+; Mirror's Edge moves the camera by itself constantly - wall-run roll, landing dips, vaults.
+; These cancel that motion per axis, leaving the view where your head put it.
+;
+; All ON by default (STRIDE T24 zero added camera motion), keeping the headset view locked to
+; your real head orientation during landings, vaults, wall-runs, rolls, and ledges. Turn any axis
+; OFF to restore the game's original animated camera motion on that axis.
+;
+; Hotkeys: NUMPAD2 pitch, NUMPAD4 roll, NUMPAD5 yaw.
+
+LockAnimPitch = on
+LockAnimRoll  = on
+LockAnimYaw   = on
+
+
+; ---------------------------------------------------------------- graphics path
+
+; How the frame reaches the headset. Both of these exist for one reason: if the fast path
+; misbehaves on your machine, you need a way back that does not require a different build.
+;
+; On by default, and worth leaving on - together they are what took the frame grab from about
+; 4 ms to 0.4 and the frame rate from 75-80 to over 100.
+
+; Ask Windows for a D3D9Ex device instead of the plain one the game requests. Everything below
+; depends on it: a shared surface is an Ex feature, so D3D9Ex = off also forces FastCapture off.
+;
+; No hotkey, and there cannot be one - see the note at the top. If the game will not start or
+; renders nothing at all, this is the first thing to turn off.
+;
+; An empty file named  mevr_noex.txt  beside d3d9.dll does the same thing and beats this
+; setting. It exists for the case where the game fails before it gets far enough to be worth
+; editing anything, and because an empty file can be created from a file manager without
+; opening a text editor.
+D3D9Ex = on
+
+; Copy the frame on the GPU rather than dragging it through system memory. About ten times
+; faster, and the only thing that could go wrong with it is tearing - two devices share one
+; surface, and if the ordering between them ever fails you would see a torn strip rather than
+; a wrong image.
+;
+; Hotkey: NUMPAD8, so you can compare both in one session.
+FastCapture = on
+
+; Per-frame performance breakdown for the log. Every 600 frames, [perf] lines give mean/p95/max
+; of the game's own frame time, the frame grab and its GPU sync, xrWaitFrame, the swapchain
+; copies, Present, GPU time on both devices (timestamp queries, never waited on) and draw calls,
+; then one line naming what limits the frame rate: GPU, CPU game-thread, CPU draw-submit,
+; xrWaitFrame snapping, copy/sync stall, the engine frame cap, or none (hitting refresh).
+; A one-time summary of the first 300 frames of stereo gameplay is logged as well. The cost is
+; a few dozen clock reads per frame. INI-only; on for this test build.
+PerfTiming = on
+
+; Where the CPU waits for the GPU to finish the frame it is about to send to the headset.
+; Both modes send the same image with the same head pose; neither adds latency.
+;   spin     wait right after the frame grab, before asking the runtime for the next frame.
+;            The long-standing behaviour.
+;   overlap  send the grab to the GPU, wait for the runtime's frame timing (xrWaitFrame) first,
+;            and only then wait for the GPU - so the GPU finishes while the runtime wait is
+;            blocked instead of before it. The cost: that GPU work now sits between the runtime's
+;            prediction and the submission, so a long GPU tail can make a frame land one refresh
+;            later than predicted, reprojected further. Compare the [perf] lines with each.
+; INI-only.
+CaptureSync = spin
+
+; Render at a size the game's own video menu does not offer.
+;
+; Without this the frame is 2560x1440, an eye gets half of it - 1280x1440 - and the runtime
+; upscales that to the 2112x2304 it asked for. More than half the pixels the headset shows are
+; invented. The menu is not the real limit though: the engine reads ResX/ResY from
+; TdEngine.ini and keeps them, but VALIDATES them against the display modes the graphics
+; driver reports and silently snaps to the nearest when yours is not one. This adds yours to
+; that list, so the check passes. Nothing ever changes your monitor's mode - the mod already
+; forces the game windowed, so the oversized frame is just a surface that Present shrinks into
+; the window. The headset is fed from that surface BEFORE the shrink, at full size.
+;
+; Resolution = auto follows whatever headset is attached and needs nothing else set. It also
+; keeps ResX / ResY in TdEngine.ini in step for you, which is the half people miss.
+;
+; ⚠️ auto always lands ONE LAUNCH LATE, by construction. The engine fixes its render size
+; from its config long before it loads d3d9.dll, so the only code of ours that runs early
+; enough is DllMain - and the headset cannot be asked there, because opening the OpenXR
+; runtime loads a DLL and doing that under the loader lock is a deadlock. So the size is
+; recorded when the headset IS reachable (first frame) and applied at the next launch. Change
+; headsets, or move Virtual Desktop's render-scale slider, and the log says:
+;
+;     *** [res] auto: the runtime now wants 2064x2208 an eye, this run was built for
+;         2112x2304. RESTART to pick it up
+;
+; Restart once and it is right. The remembered size lives in
+; %LOCALAPPDATA%\MirrorsEdgeVR\headset.txt - delete it to force a fresh look.
+;
+; TO PIN A SIZE INSTEAD, both of these, and one alone does nothing:
+;
+;   1. Resolution = <W>x<H> here.
+;   2. The SAME numbers as ResX / ResY in the [SystemSettings] section of
+;      Documents\EA Games\Mirror's Edge\TdGame\Config\TdEngine.ini
+;
+; What to put there. Read "[xr] headset wants WxH per eye" out of the log, DOUBLE the width,
+; and then take 9/16 of that width for the height - not the height the log prints. Mirror's
+; Edge renders 16:9 whatever you hand it and letterboxes the rest into a separate, smaller
+; buffer, which the mod can only answer by dropping to mono. So 2112x2304 per eye means
+; 4224x2376 here: full width per eye, 3% more vertical than the runtime asked for, and an
+; aspect the engine does not fight. auto does exactly this arithmetic.
+;
+; ⚠️ This is the single most expensive setting in this file. 4224x2376 is 2.7x the pixels of
+; 1440p, and MaxMultisamples=4 in TdEngine.ini multiplies that again - turn MSAA down to 1
+; first, the mod downsamples into the eye buffers anyway. Measured 2026-08-29: the engine
+; allocates the whole scene target set at 4224x2376 with room to spare (the exe is large
+; address aware, 3.2 GB free at first Present) and held 72 fps - but that was a MONO
+; measurement, with duplication not yet armed. Stereo issues every scene draw twice. If the
+; frame rate falls far enough the engine starts moving work into its 1280x720 buffers, which
+; is the streaking failure the half-res section below is about - so come down a step
+; (3840x2160, 3200x1800) rather than living with it.
+;
+; Off = the game's own menu list is the limit, and the engine snaps anything else. Turning it
+; off also repairs TdEngine.ini on its own: the engine finds the size is not a real display
+; mode any more, snaps to the nearest and writes that back. MaxMultisamples is NOT restored -
+; that one is yours.
+Resolution = auto
+
+
+; ---------------------------------------------------------------- the half-res hunt (diagnostics)
+;
+; Some runs come up soft: the engine quietly renders part or all of the scene into its
+; 1280x720 buffer set instead of the full-resolution one, and the picture looks like 720p
+; upscaled. Every log now carries a [mode] line per 12-second window - "healthy" or
+; "DEGRADED" - plus [rt-first]/[surf]/[blit] lines that show which buffers the engine chose.
+; The three test keys below are levers for reproducing it on the monitor, with no headset -
+; they default off and none belongs in normal play. PinMinDesiredFps is different: it is the
+; PREVENTION, and it defaults ON.
+;
+; TestStall injects ten 400 ms frames at the given frame number (0 = off) - an artificial
+; load hitch. TestWideFov performs the same culling-FOV widening a headset run performs.
+; OcclusionMode is the DELETE hotkey's setting made persistent: 0 auto, 1 every occlusion
+; query reports visible, 2 never override.
+;
+; PinMinDesiredFps holds the engine's Client.MinDesiredFrameRate at 1 - the threshold its
+; degrade-when-slow logic compares frame times against (the ini ships it at 35). Every
+; half-res entry on record lands on a genuine work spike (stereo engagement at the end of a
+; level load), and the monitor-side "slow frame" exonerations both used sleeps, which a
+; scaler measuring work rather than wall time never sees. Pinned to 1, "too slow" cannot
+; happen at any playable frame rate, so the engine should never move scene work into the
+; half-size buffers at all. Turn it off only to hunt the trigger itself.
+;
+; The visible symptom - hands and building edges streaking along their motion history - is
+; duplication running while the engine is in the half-res state, and it is guarded
+; automatically: the mod drops to a clean mono view within a couple of seconds of detecting
+; it, stands its own load down (duplication, the occlusion override and the widened FOV all
+; pause), and keeps retrying - stereo resumes by itself the moment the engine renders clean
+; again, with a backoff ladder so a stubborn run settles into flat instead of flapping.
+; Stereo also arms 120 frames later than it used to: every measured onset sat right on the
+; end of a level load, so the arm now waits out the engine's most fragile moment. No
+; setting: the guard has no off switch because a run with it off has nothing to recommend
+; it.
+
+TestStall = 0
+TestWideFov = off
+OcclusionMode = 0
+
+; StereoOcclusion: keep the game's occlusion culling (not drawing what is behind walls) working
+; in stereo by testing each hidden-object box once per eye. Off = the old behaviour, where every
+; object is reported visible in stereo - about 30% fewer frames in dense areas.
+StereoOcclusion = on
+
+; AudioDevice: pin in-game sound to one output, by part of its name ("Steam Streaming",
+; "Oculus", "Realtek"). The game otherwise uses whatever Windows' default output was at the
+; moment it started, and never follows a change. The log lists every output as [audio] lines.
+; Empty = Windows default.
+AudioDevice =
+
+; OcclusionTest: a measurement, not a setting to keep on. While stereo runs, per-eye culling and
+; the old all-visible override alternate every 10 s, and each phase logs its fps and draw count
+; ([occ-test] lines).
+OcclusionTest = off
+PinMinDesiredFps = on
+
+
+; ---------------------------------------------------------------- beam balance
+;
+; On a narrow beam the game tips you and expects a counter on the strafe stick. This lets you
+; balance with your body instead, which is quicker to start than moving a thumb - and the game
+; gives you only 0.8 s to answer before you fall. Lean the way you want to go: to stop tipping
+; right, lean left, exactly as on a real beam. The stick keeps working either way.
+;
+; BalanceHeadRoll = on turns the whole motion balance on or off (the name is historical).
+; BalanceInput picks which motions count, and they add together:
+;   head - tilt your head towards a shoulder (4 deg does nothing, 20 deg is full)
+;   arms - hold both arms out to the sides like a tightrope pole and dip one hand (only counts
+;          with the hands at least 0.75 m apart, so arms hanging at rest never steer you)
+;   lean - shift your head sideways from where it was when the beam began (3.5 cm does nothing,
+;          15 cm is full; slowly re-centres so standing a little off-centre does not drift you)
+;   all  - the three together (default)
+; BalanceGain scales the result, 0.5 to 2.0. Raise it if you have to lean a long way.
+; HapticBalance buzzes the hand on the side you are tipping towards, harder as you get closer to
+; falling - the camera roll lock keeps the horizon level, so this is how you feel the tip.
+;
+; If head tilt tips you the WRONG way, flip BEAM SIGN in the F3 overlay (NUMPAD . to select,
+; NUMPAD + or - to change).
+
+BalanceHeadRoll = on
+BalanceInput = all
+BalanceGain = 1.0
+HapticBalance = on
+
+; ---------------------------------------------------------------- physical interactions
+;
+; DoorBarge: run at a door and you go through it. When you are sprinting (arm swing or stick)
+; straight at something the game would barge, the mod presses the barge for you - but only when
+; the game's own barge check says yes, so a wall, a person or a door you are strolling past is
+; never attacked. Standing at a door, shove it with an open hand and Faith kicks it open. The
+; attack button still works.
+;
+; LandingRoll: squat at any point during a fall and Faith rolls out of the landing, as if you had
+; pressed crouch in the last fifth of a second. The game still decides whether the drop is high
+; enough to roll (about two metres); smaller drops land normally. Needs tracked controllers.
+;
+; ReachToUse: buttons and valves by hand. Push a button (elevator, shutter, door panel) with
+; your finger or hand and it is pressed - no walk-up, no canned animation. Close your hand on a
+; valve wheel to grab it, then turn it: the wheel and the level's machinery move only as far and
+; as fast as you turn it (opening turns clockwise, closing anticlockwise; most need three
+; quarter-turns). Let go for 2.5 s and Faith finishes it herself. Needs tracked controllers; the
+; game still decides whether you can use it (standing, roughly facing it, nothing in the way).
+;
+; CrouchViewHold: when you crouch or slide, the view stays at your real head height. The game
+; still crouches Faith (collision, slides under obstacles), but its own camera drop is undone,
+; so a squat is not counted twice and the view can never go under the floor. off = the game's
+; camera drop is added on top of your own, as before.
+;
+; FreeGrip: hold anything a hand could really curl over - a ledge, wall top, crate, rail, window
+; sill, bar - or a pipe, and climb it with your hands. Close a grip on it and that hand stays
+; there until you open it; moving your hands moves you. Two hands on two different things works.
+; Push down until your chest is over a top and you are stood on it. Open both hands to let go:
+; you carry the motion your hands gave you, and the jump button or gesture just before or after
+; letting go adds a launch (toward your throw, or where you look if you barely moved). A running jump at a ledge still catches you as before; close a hand and it is
+; yours. Never during wall runs. off = the old ledge/pipe/bar handling.
+; FreeGripReach (UU, 4-40): how close an edge must be to the hand. FreeGripFlingGain (0.5-4):
+; scale on the throw. FreeGripBoost (UU/s, 0-1200): the launch floor with the jump gesture.
+
+DoorBarge = on
+LandingRoll = on
+ReachToUse = on
+CrouchViewHold = on
+FreeGrip = on
+FreeGripReach = 14
+FreeGripFlingGain = 1.6
+FreeGripBoost = 520
+
+; ---------------------------------------------------------------- VR settings panel
+; Works even with Debug off. Width and distance in metres. Both eyes see the same panel.
+MenuWidth = 1.1
+MenuDistance = 1.5
+ShowFPS = off
+
+; ---------------------------------------------------------------- flat screen
+; Menus, pause, loading screens, videos and any other frame that is not stereo gameplay are
+; shown on one flat virtual screen. Switching to and from stereo is automatic.
+;   world  the screen stays where it appeared, in front of where you faced, over a dark
+;          void. Look around it freely; the game camera does not follow your head meanwhile.
+;          It is placed again after gameplay, when you recenter (Page Up or the menu), and
+;          when the tracking origin jumps.
+;   head   the screen follows your view, as in earlier versions.
+; Distance, width and height are in metres; height moves the centre above (+) or below (-)
+; eye level, and the screen tilts to face your eyes. Picture height follows its aspect.
+;   Distance 2.0: far enough that converging on it is relaxed, near enough to read.
+;   Width 2.0: about 53 degrees wide at 2 m, the size of the earlier head-locked screen, and
+;              wide enough for menu text at the Auto resolution while the edges stay in view.
+;   Height -0.1: slightly below eye level, a natural resting gaze; matches the VR panel.
+; FlatScreenMenuControls: on menu screens either stick navigates, A or either trigger
+; selects, B goes back and the grips page the chapter shelf. Off keeps the gameplay mapping.
+; CutsceneMode: how in-engine cutscenes (scenes the game films with its own camera, and the
+; scripted stops where the game turns your view) are shown.
+;   flat    on this screen, as the game's normal picture, placed in front of you when the
+;           scene starts. Your head does not move the cutscene camera, gameplay controls do
+;           nothing, B or left stick click sends the game's skip (its Back button; some
+;           scenes, like the Training intro, still play in full), Menu pauses.
+;           Stereo resumes where the scene left Faith, facing her direction.
+;   stereo  the earlier behaviour: the scene plays in stereo around your head.
+FlatScreenMode = world
+FlatScreenDistance = 2
+FlatScreenWidth = 2
+FlatScreenHeight = -0.1
+FlatScreenMenuControls = on
+CutsceneMode = flat
+
+; Controller hand tracking is the master: arm swing, guns, melee and parkour remember
+; their selections but are inactive when MotionHands is off. Grip-to-fist and the
+; right-stick jump/quick-turn mapping follow MotionHands automatically.
+; Parkour's detailed options above remain INI-only; the menu exposes one Motion parkour switch.
+
+; Independent gun calibration, degrees (-90..90) and millimetres (-200..200).
+; These values take precedence over legacy mevr-gun.ini calibration.
+GunLeftWristDownDegrees = 40
+GunLeftWristRightDegrees = -10
+GunLeftForwardMm = 0
+GunLeftRightMm = 40
+GunLeftUpMm = 0
+GunRightWristDownDegrees = 40
+GunRightWristRightDegrees = -10
+GunRightForwardMm = 0
+GunRightRightMm = 0
+GunRightUpMm = 0
