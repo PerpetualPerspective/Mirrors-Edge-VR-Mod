@@ -1,27 +1,34 @@
 # Mirror's Edge VR
 
-A full 6-DOF OpenXR VR mod for **Mirror's Edge (2008 / PC)** with physical hand-driven parkour, roomscale walking, tracked two-handed & dual-wielded weapons, interactive slow-mo disarms, physical world interactions, and laser-pointer theatre menus.
+A full 6-DOF OpenXR VR mod for **Mirror's Edge (2008 / PC)** with physical hand-driven parkour, roomscale walking, tracked two-handed & dual-wielded weapons, a realistic PIP sniper scope, interactive slow-mo disarms, physical world interactions, and laser-pointer theatre menus.
 
 > **Credits:** Built upon the open-source foundation of [letsgosportsteam/mirrors-edge-vr-mod](https://github.com/letsgosportsteam/mirrors-edge-vr-mod).
+>
+> **Tested Runtimes:** Confirmed on **Steam Link** (Quest). The upstream mod was originally built on Virtual Desktop; Meta Link / AirLink is untested.
 
 ---
 
 ## Features
 
-### Full 6-DOF VR & Roomscale Locomotion
-- **Simultaneous Stereo OpenXR Rendering:** Works on Quest (Virtual Desktop, Steam Link, Link/AirLink) and PCVR headsets via SteamVR/OpenXR, with render-time head pose sync, body-anchored view, and fixed VR sky-dome culling (`FlatDrawDistance`).
+### Full 6-DOF VR & Physical Locomotion
+- **Simultaneous Stereo OpenXR Rendering:** Full 6-DOF VR with render-time head pose sync and body-anchored view.
 - **1:1 Roomscale Walking:** Playspace acts as ground truth — walking in your room moves Faith's capsule 1:1 with stair step-up and wall collision.
-- **Arm-Swing Sprint, Overdrive & Jog-in-Place:** Pump your arms (or jog in place) to sprint, push harder for **Overdrive** speed bursts, thrust upward to jump, and physically squat to **slide** or **roll** out of drops.
+- **Move Arms to Run, Overdrive & Jog-in-Place:** Pump your arms (or jog in place) to sprint, push harder for **Overdrive** speed bursts, and thrust upward to jump.
+- **Physical Crouch — Slide, Coil & Roll:**
+  - Crouch while running to **slide**.
+  - Crouch **mid-air** to **coil** over obstacles.
+  - Crouch **right before landing** to **roll** out of big drops.
 
 ### Physical Hand-Driven Parkour ("Free Grip")
 - **Grab Ledges, Pipes & Swing Bars by Hand:** Reach out and grab ledges (flush palm placement), climb full red pipes and hop pipe-to-pipe, latch onto swing bars, fling/boost, and mantle.
-- **Overhead Ziplines:** Raise your hands overhead to catch a zipline; drop your hands below your head (or crouch) to let go.
-- **Motion Beam Balance:** Balance on narrow beams by tilting your head, holding your arms out, or leaning.
+- **Overhead Ziplines:** Hold your arms up overhead to catch a zipline; drop your hands below your head (or crouch) to let go.
+- **Motion Beam Balance:** Balance on narrow beams by tilting your head or leaning.
 
-### Tracked Weapons, Dual-Wielding & Manual Cycling
+### Tracked Weapons, Dual-Wielding & Realistic Sniper Scope
 - **Every Gun Tracked in VR:** Two-handed lever aiming, weapon weight/lag, droop, recoil kick, shoulder bracing, and haptics.
 - **Dual-Wielding:** Wield two pistols or full-auto SMGs (MP9 / Glock 18C) simultaneously — aim, fire, and drop/throw each hand independently.
-- **Manual Pump & Bolt Action:** Physically rack shotgun pumps with your support hand, and work the **Barrett M95's** straight-pull stay-open bolt with a working **Picture-in-Picture (PIP) sniper scope**.
+- **Manual Pump & Bolt Action:** Physically rack shotgun pumps with your support hand, and work the **Barrett M95's** straight-pull stay-open bolt.
+- **Realistic Sniper Scope:** Working Picture-in-Picture (PIP) optical scope on the Barrett M95 — bring the scope up to your eye to aim through it naturally.
 - **Armed Parkour:** Keep full VR hand control to aim and shoot during **wallruns**, **wallrun-jumps**, **hurdle jumps (SpringBoard)**, and **slow-mo slides**.
 
 ### Physical Melee, VR Disarms & World Interactions
@@ -31,7 +38,7 @@ A full 6-DOF OpenXR VR mod for **Mirror's Edge (2008 / PC)** with physical hand-
 
 ### Theatre Mode, Laser Menus & Comfort
 - **World-Locked Theatre Screen + VR Laser Pointer:** Main menu, Pause menu, loading screens, and cutscenes automatically switch to a world-locked flat screen with VR controller laser pointing (plus stick/button fallback).
-- **In-Headset VR Settings Menu:** Hold **Y** (1 second) anytime to tune movement, gun handling, comfort locks (pitch/roll/yaw), vignettes, hands-only/forearms/full-body visibility, and standing/seated height calibration.
+- **In-Headset VR Settings Menu:** Tune movement, gun handling, comfort locks (pitch/roll/yaw), vignettes, hands-only/forearms/full-body visibility, and standing/seated height calibration.
 
 ---
 
@@ -41,7 +48,7 @@ A full 6-DOF OpenXR VR mod for **Mirror's Edge (2008 / PC)** with physical hand-
 1. Extract the release ZIP anywhere.
 2. Double-click **`Install Mirrors Edge VR.bat`**.
 3. Confirm your auto-detected Mirror's Edge `Binaries` folder (or pick it manually).
-4. Start your OpenXR runtime (Virtual Desktop / SteamVR / Link) and launch Mirror's Edge normally.
+4. Start **Steam Link / SteamVR** and launch Mirror's Edge normally.
 
 To restore the vanilla game, double-click **`Uninstall Mirrors Edge VR.bat`**.
 
@@ -54,10 +61,12 @@ Copy `d3d9.dll` (and optionally `mevr.ini.example`) into your Mirror's Edge `Bin
 ---
 
 ## Quick Controls (Quest / Touch)
-- **Left Stick:** Walk / steer (pump arms or jog in place to sprint, or disable `StickWalkOnly` in VR Settings)
-- **Right Stick:** Snap/smooth turn (left/right), jump (up), 180° quick-turn (down)
+- **Move Arms / Jog in Place:** Sprint (left stick walks/steers; disable `StickWalkOnly` in VR Settings for stick-only sprint)
+- **Hold Arms Up:** Catch overhead ziplines (drop hands or crouch to release)
+- **Physical Crouch:** Slide (running), **Coil** (mid-air), **Roll** (before landing)
 - **Grips:** Grab ledges, pipes, bars, valves, guns, and fore-end two-hand hold (release to throw gun)
 - **Triggers:** Shoot (both hands independently when dual-wielding), click in theatre menus
+- **Hold Left Thumbstick:** Pause game (SteamVR reserves the Touch Menu button)
 - **Hold Y (1s):** Open / close the in-headset **VR Settings** menu
 
 ---
