@@ -5,7 +5,14 @@
 
 static bool g_menuOpen = false, g_menuClosing = false, g_menuOwnsPause = false;
 static bool g_menuPausePending = false, g_menuReady = false, g_menuRestart = false;
+static bool g_menuFromTheatre = false;
+static void PreGameHeightGateReopen();
+static mevr::FlatPlacement g_menuPlacement;
+static XrSpace g_menuPlacementSpace = XR_NULL_HANDLE;
+static XrCompositionLayerQuad g_menuLastQuad{ XR_TYPE_COMPOSITION_LAYER_QUAD };
+static bool g_menuLastQuadValid = false;
 static bool VrMenuSuppressesPauseFlat() { return g_menuOpen || g_menuClosing || g_menuPausePending; }
+static bool VrMenuOwnsTheatre() { return g_menuOpen && g_menuFromTheatre; }
 static bool g_menuArm = true, g_menuGuns = true, g_menuMelee = true, g_menuParkour = true;
 static bool g_menuFps = false, g_menuEx = true, g_menuLens = false;
 static bool g_showReticle=false;
@@ -45,128 +52,62 @@ enum MenuId {
 };
 struct MenuItem { MenuId id; const char* label; const char* help; };
 static const MenuItem kMenuRoot[] = {
-    {MPageHands,"HANDS AND MOVEMENT","CHOOSE YOUR MOTION CONTROL FEATURES"},
-    {MPageControls,"CONTROLLERS AND TURNING","INPUT DEVICE, SNAP TURN AND SMOOTH TURN SPEED"},
-    {MPageComfort,"COMFORT","CAMERA MOTION AND PHYSICAL CROUCHING"},
-    {MPageGraphics,"GRAPHICS AND PERFORMANCE","FRAME CAP, RESOLUTION AND EFFECTS"},
-    {MPageCalibration,"CALIBRATION AND MENU","RECENTER, GUN ALIGNMENT AND PANEL SIZE"},
-    {MPageTrouble,"TROUBLESHOOTING","DIAGNOSTICS AND GRAPHICS COMPATIBILITY"},
-    {MDone,"DONE","CLOSE SETTINGS AND RETURN TO THE GAME"}
+    {MPageControls,"CONTROLS AND TURNING","DOMINANT HAND, CONTROLLER, TURNING AND STICKS"},
+    {MPageFeel,"MOVEMENT FEEL","ARM SWING, JOG IN PLACE, JUMP GESTURE AND HAPTICS"},
+    {MPageComfort,"COMFORT AND HEIGHT","HEIGHT CALIBRATION, CROUCHING AND VIGNETTES"},
+    {MPageGraphics,"DISPLAY AND BODY","BODY VISIBILITY, FRAME CAP, RESOLUTION AND FLAT SCREEN"},
+    {MPageCalibration,"CALIBRATION","RECENTER VIEW, GUN ALIGNMENT, HINTS AND DEFAULTS"},
+    {MDone,"DONE","CLOSE VR SETTINGS AND RETURN TO THE GAME"}
 };
 static const MenuItem kMenuControls[] = {
+    {MGunDefaultHand,"DEFAULT GUN HAND","HAND THAT TAKES GUNS FROM Y PICKUP AND DISARMS. DEFAULT RIGHT"},
     {MController,"CONTROLLER","AUTO SWITCHES ON INPUT. GAMEPAD DISABLES MOTION GESTURES"},
-    {MMoveHeading,"MOVE HEADING","HEAD MOVES WHERE YOU LOOK. CONTROLLER FOLLOWS YOUR HAND"},
-    {MSouthpaw,"SOUTHPAW STICKS","SWAP LEFT AND RIGHT THUMBSTICKS ON QUEST CONTROLLERS"},
     {MTurnMode,"TURNING","SMOOTH OR ONE SNAP PER STICK DEFLECTION"},
     {MTurnSpeed,"SMOOTH SPEED","PERCENT OF THE ORIGINAL GAME SPEED. DEFAULT 100"},
     {MSnapAngle,"SNAP ANGLE","DEGREES PER TURN. RELEASE STICK TO CENTER TO REPEAT"},
-    {MBack,"BACK","RETURN TO THE MAIN SETTINGS PAGE"}
-};
-static const MenuItem kMenuHands[] = {
-    {MHands,"HAND TRACKING","GRIP MAKES A FIST. RIGHT STICK UP: JUMP; DOWN: TURN"},
-    {MArm,"ARM SWING LOCOMOTION","INCLUDES THE ARM JUMP GESTURE. SEE PARKOUR FEEL"},
-    {MPageGuns,"GUNS","TRACKED AIM, WEIGHT, RECOIL, RUMBLE AND PUMP/BOLT"},
-    {MMelee,"MELEE","PHYSICAL PUNCHES AND TWO-HAND DISARM"},
-    {MParkour,"MOTION PARKOUR","LEDGES, PIPES AND BARS WITH GUIDES AND CAMERA MOTION"},
-    {MBodyVisibility,"BODY VISIBILITY","SHOW HANDS ONLY, HANDS AND FOREARMS, OR FAITH'S FULL BODY"},
-    {MPageFeel,"PARKOUR FEEL","JUMP GESTURE, SWING EFFORT, SLIDE AND HAPTICS"},
-    {MBack,"BACK","RETURN TO THE MAIN SETTINGS PAGE"}
-};
-// Gun handling (gun_tracking.inl), page 15. Hands is full, so GUNS moved here behind a link.
-static const MenuItem kMenuGuns[] = {
-    {MGuns,"GUNS","TRACKED AIM, PICKUP AND THROW. EVERY GUN IS TRACKED"},
-    {MGunDefaultHand,"DEFAULT HAND","HAND THAT TAKES GUNS FROM Y PICKUP AND DISARMS. DEFAULT RIGHT"},
-    {MGunAll,"ALL GUNS","OFF TRACKS ONLY THE COLT AND GLOCK PISTOLS. DEFAULT ON"},
-    {MGunWeight,"GUN WEIGHT","HOW FAR HEAVY GUNS LAG BEHIND YOUR HAND. 0 = NONE. DEFAULT 100"},
-    {MGunRecoil,"GUN RECOIL","SIZE OF THE VISIBLE KICK ON EACH SHOT. DEFAULT 100"},
-    {MGunRumble,"GUN RUMBLE","SHOT VIBRATION, ALSO SCALED BY VIBRATION. DEFAULT 100"},
-    {MGunCycle,"PUMP/BOLT BY HAND","WORK THE SHOTGUN PUMP AND SNIPER BOLT AFTER EACH SHOT. OFF: AUTOMATIC"},
-    {MGunDrops,"ENEMIES DROP GUNS","EVERY ARMED ENEMY DROPS A GRABBABLE GUN ON DEATH. OFF: THE GAME DECIDES"},
-    {MBack,"BACK","RETURN TO HANDS AND MOVEMENT"}
+    {MMoveHeading,"MOVE HEADING","HEAD MOVES WHERE YOU LOOK. CONTROLLER FOLLOWS YOUR HAND"},
+    {MSouthpaw,"SOUTHPAW STICKS","SWAP LEFT AND RIGHT THUMBSTICKS ON QUEST CONTROLLERS"},
+    {MBack,"BACK","RETURN TO VR SETTINGS"}
 };
 static const MenuItem kMenuFeel[] = {
-    {MJumpMode,"JUMP GESTURE","THRUST: BOTH ARMS UP FAST. OVERHEAD: RAISE BOTH HANDS. BUTTON: STICK ONLY"},
-    {MSwingEffort,"SWING EFFORT","ARM SPEED NEEDED TO RUN. LOWER FOR SEATED PLAY. DEFAULT 100"},
     {MStickWalkOnly,"STICK WALK ONLY","LEFT STICK WALKS; PUMP ARMS TO SPRINT. OFF ALLOWS STICK SPRINT"},
-    {MSlideGate,"QUICK SQUAT TO SLIDE","CROUCH ONLY ON A FAST HEAD DROP, NOT A SLOW LOOK DOWN"},
+    {MSwingEffort,"SWING EFFORT","ARM SPEED NEEDED TO RUN. LOWER NEEDS LESS EFFORT. DEFAULT 100"},
     {MJogStride,"JOG IN PLACE","JOGGING IN PLACE DRIVES SPRINT WITH RELAXED ARMS. DEFAULT ON"},
-    {MHaptics,"VIBRATION","GRAB, WALL RUN, LANDING AND ZIPLINE PULSES. DEFAULT 100"},
-    {MHapticStroke,"STROKE TICKS","A LIGHT TICK ON EACH ARM SWING. DEFAULT OFF"},
-    {MPageAssists,"PARKOUR ASSISTS (EXP)","EXPERIMENTAL: JUMP POWER, WALL-JUMP, MANTLE AND CLIMB SMOOTHING"},
-    {MBack,"BACK","RETURN TO HANDS AND MOVEMENT"}
-};
-static const MenuItem kMenuAssists[] = {
-    {MJumpPower,"JUMP POWER (EXP)","EXPERIMENTAL: SCALE JUMP HEIGHT BY UPWARD THRUST SPEED. DEFAULT OFF"},
-    {MWallJumpAssist,"WALL-JUMP ASSIST (EXP)","EXPERIMENTAL: STEER IDLE-STICK WALL JUMPS TOWARD VIEW. DEFAULT OFF"},
-    {MOneHandMantle,"ONE-HAND MANTLE (EXP)","EXPERIMENTAL: PULL UP WITH ONE ANCHORED HAND AT 1.5X DROP. DEFAULT OFF"},
-    {MClimbSmooth,"CLIMB SMOOTHING (EXP)","EXPERIMENTAL: SMOOTH PIPE DIRECT-DRIVE CLIMBING MOTION. DEFAULT OFF"},
-    {MPagePhysical,"PHYSICAL INTERACTIONS","SPRINT THROUGH DOORS, LEAN ON BEAMS, SQUAT TO ROLL, PRESS AND TURN BY HAND"},
-    {MBack,"BACK","RETURN TO PARKOUR FEEL"}
-};
-static const MenuItem kMenuPhysical[] = {
-    {MDoorBarge,"DOOR BARGE","SPRINT INTO A DOOR, OR SHOVE IT WITH AN OPEN HAND, TO BARGE IT OPEN"},
-    {MBalanceInput,"BEAM BALANCE INPUT","HEAD TILT, ARMS OUT LIKE A POLE, LEANING, OR ALL THREE"},
-    {MBalanceGain,"BEAM BALANCE GAIN","HOW STRONGLY YOUR BALANCE MOTION STEERS. NEEDS MOTION BEAM BALANCE"},
-    {MHapticBalance,"BEAM BALANCE BUZZ","BUZZ THE HAND ON THE SIDE YOU ARE TIPPING TOWARDS"},
-    {MLandingRoll,"LANDING ROLL","SQUAT WHILE FALLING TO ROLL OUT OF A BIG DROP"},
-    {MReachToUse,"BUTTONS AND VALVES BY HAND","PUSH BUTTONS WITH YOUR FINGER, GRIP AND TURN VALVE WHEELS"},
-    {MFreeGrip,"FREE GRIP","GRAB ANY EDGE, PIPE OR BAR AND CLIMB IT WITH YOUR HANDS; OPEN THEM TO LET GO"},
-    {MBack,"BACK","RETURN TO PARKOUR ASSISTS"}
+    {MJumpMode,"JUMP GESTURE","THRUST: BOTH ARMS UP FAST. OVERHEAD: RAISE BOTH HANDS. BUTTON: STICK ONLY"},
+    {MHaptics,"HAPTICS","GRAB, WALL RUN, LANDING AND ZIPLINE VIBRATION. DEFAULT 100"},
+    {MHapticStroke,"SWING TICKS","A LIGHT TICK ON EACH ARM SWING. DEFAULT OFF"},
+    {MBack,"BACK","RETURN TO VR SETTINGS"}
 };
 static const MenuItem kMenuComfort[] = {
-    {MCrouch,"PHYSICAL CROUCHING","REQUIRES ARM SWING. RECENTER WHILE STANDING"},
-    {MBalance,"MOTION BEAM BALANCE","TILT YOUR HEAD, HOLD YOUR ARMS OUT OR LEAN TO BALANCE ON BEAMS"},
-    {MPitch,"LOCK ANIMATION PITCH","REMOVE ANIMATED UP/DOWN CAMERA ROTATION"},
-    {MRoll,"LOCK ANIMATION ROLL","REMOVE ANIMATED CAMERA TILT"},
-    {MYaw,"LOCK ANIMATION YAW","ADVANCED: CAN SEPARATE VIEW FROM BODY DIRECTION"},
-    {MViewAnchor,"BODY-ANCHORED VIEW","VIEW FOLLOWS FAITH'S BODY, NOT THE ANIMATED CAMERA. DEFAULT ON"},
-    {MReticle,"RETICLE","SHOW THE NATIVE AIMING RETICLE. DEFAULT OFF"},
-    {MPageVignette,"COMFORT EXTRAS","VIGNETTE, SEATED MODE AND ONE-TIME GESTURE HINTS"},
-    {MBack,"BACK","RETURN TO THE MAIN SETTINGS PAGE"}
-};
-static const MenuItem kMenuVignette[] = {
+    {MCalibrateHeight,"CALIBRATE STANDING HEIGHT","STAND STRAIGHT, LOOK LEVEL, HOLD BOTH GRIPS OR A FOR 1.0 S"},
+    {MHeightFineTune,"HEIGHT FINE TUNE","1 CM STEPS TO NUDGE STANDING EYE HEIGHT"},
+    {MHeightFloorAlign,"FLOOR HEIGHT ALIGNMENT","MATCHES REAL FLOOR HEIGHT IN STANDING MODE (BOUNDED FOR VENTS)"},
+    {MCrouch,"PHYSICAL CROUCHING","SQUAT TO CROUCH OR SLIDE. TRIGGER STILL CROUCHES"},
+    {MHeightCrouchRatio,"CROUCH DROP","FRACTION OF STANDING HEIGHT TO CROUCH OR SLIDE. DEFAULT 20 PERCENT"},
+    {MSlideGate,"QUICK SQUAT TO SLIDE","CROUCH ONLY ON A FAST HEAD DROP, NOT A SLOW LOOK DOWN"},
     {MSpeedVignette,"SPEED VIGNETTE","DARKEN EDGES AT HIGH GROUND SPEED. DEFAULT OFF"},
     {MFallVignette,"FALL VIGNETTE","DARKEN EDGES WHILE FALLING FAST. DEFAULT OFF"},
-    {MSeatedMode,"SEATED MODE","SUPPRESS PHYSICAL CROUCH WHILE SEATED. TRIGGER STILL CROUCHES"},
-    {MGestureHints,"GESTURE HINTS","ONE-TIME CONTEXTUAL HINTS THAT RETIRE ON FIRST SUCCESS"},
-    {MResetHints,"RESET GESTURE HINTS","SHOW ALL ONE-TIME GESTURE HINTS AGAIN"},
-    {MBack,"BACK","RETURN TO COMFORT"}
+    {MBack,"BACK","RETURN TO VR SETTINGS"}
 };
 static const MenuItem kMenuGraphics[] = {
+    {MBodyVisibility,"BODY VISIBILITY","SHOW HANDS ONLY, HANDS AND FOREARMS, OR FAITH'S FULL BODY"},
     {MFpsCap,"FRAME CAP","UNLIMITED REMOVES ENGINE CAP; XR STILL PACES FRAMES"},
     {MResolution,"RESOLUTION","RESTART REQUIRED. AUTO USES YOUR HEADSET"},
-    {MLens,"LENS FLARES","RESTART REQUIRED"},
-    {MFps,"FPS DISPLAY","SMALL HEADSET READOUT WITHOUT THE DEBUG OVERLAY"},
+    {MFlatCutscene,"CUTSCENES","FLAT: ON THEATRE SCREEN, B SKIPS. STEREO: FULL 3D"},
+    {MPageFlat,"FLAT SCREEN","MENUS, LOADING AND VIDEOS: PLACEMENT, SIZE AND CONTROLS"},
     {MUiScale,"GAME UI SIZE","TRAINING POP-UPS AND NATIVE MENUS. DEFAULT 65 PERCENT"},
     {MUiHeight,"GAME UI HEIGHT","MOVE NATIVE GAME UI UP OR DOWN. DEFAULT CENTERED"},
-    {MFlatDraw,"FLAT DRAW DISTANCE","KEEPS THE SKY AND DISTANT SCENERY. OFF MAY GAIN FPS. DEFAULT ON"},
-    {MBack,"BACK","RETURN TO THE MAIN SETTINGS PAGE"}
+    {MFps,"FPS DISPLAY","SMALL HEADSET READOUT WITHOUT THE DEBUG OVERLAY"},
+    {MBack,"BACK","RETURN TO VR SETTINGS"}
 };
 static const MenuItem kMenuCalibration[] = {
     {MRecenter,"RECENTER VIEW","RECENTERS HORIZONTAL VIEW; KEEPS SAVED STANDING HEIGHT"},
-    {MPageHeight,"HEIGHT AND POSTURE","STANDING CALIBRATION, SEATED OFFSET AND FLOOR ALIGNMENT"},
     {MGunPage,"GUN ALIGNMENT","INDEPENDENT LEFT AND RIGHT GUN OFFSETS"},
-    {MSize,"MENU WIDTH","METRES; DEFAULT 1.10"},
-    {MDistance,"MENU DISTANCE","METRES; DEFAULT 1.50"},
-    {MPageFlat,"FLAT SCREEN","MENUS, LOADING AND VIDEOS: PLACEMENT, SIZE AND CONTROLS"},
+    {MGestureHints,"GESTURE HINTS","ONE-TIME CONTEXTUAL HINTS THAT RETIRE ON FIRST SUCCESS"},
+    {MResetHints,"RESET GESTURE HINTS","SHOW ALL ONE-TIME GESTURE HINTS AGAIN"},
+    {MResetHeight,"RESET HEIGHT CALIBRATION","CLEAR SAVED HEIGHT AND RECALIBRATE NOW"},
     {MDefaults,"RESTORE SHIPPED DEFAULTS","REQUIRES CONFIRMATION. RESETS YOUR MEVR SETTINGS"},
-    {MBack,"BACK","RETURN TO THE MAIN SETTINGS PAGE"}
-};
-static const MenuItem kMenuHeight[] = {
-    {MHeightPlayMode,"PLAY MODE","STANDING USES FLOOR HEIGHT; SEATED KEEPS STANDING EYE LEVEL"},
-    {MCalibrateHeight,"CALIBRATE STANDING HEIGHT","STAND STRAIGHT, LOOK LEVEL, HOLD BOTH GRIPS OR A FOR 1.0 S"},
-    {MHeightFloorAlign,"FLOOR HEIGHT ALIGNMENT","MATCHES REAL FLOOR HEIGHT IN STANDING MODE (BOUNDED FOR VENTS)"},
-    {MHeightFineTune,"HEIGHT FINE TUNE","1 CM STEPS; SAVED SEPARATELY FOR STANDING AND SEATED MODES"},
-    {MHeightCrouchRatio,"CROUCH DROP","FRACTION OF STANDING HEIGHT TO CROUCH OR SLIDE. DEFAULT 15 PERCENT"},
-    {MResetHeight,"RESET HEIGHT CALIBRATION","RESTORE DEFAULT HEIGHT AND OFFSETS ONLY"},
-    {MBack,"BACK","RETURN TO CALIBRATION"}
-};
-static const MenuItem kMenuTrouble[] = {
-    {MDebug,"DEBUG OVERLAY","DEVELOPMENT TEXT AND KEYBOARD HOTKEYS"},
-    {MLogging,"DETAILED LOGGING","HAND, ARM SWING AND PARKOUR LOGGING"},
-    {MFast,"FAST CAPTURE","GPU FRAME COPY. REQUIRES D3D9EX AT STARTUP"},
-    {MEx,"D3D9EX","RESTART REQUIRED. OFF ALSO DISABLES FAST CAPTURE"},
-    {MBack,"BACK","RETURN TO THE MAIN SETTINGS PAGE"}
+    {MBack,"BACK","RETURN TO VR SETTINGS"}
 };
 static const MenuItem kMenuGun[] = {
     {MGunHand,"CALIBRATE HAND","CHOOSE LEFT OR RIGHT"},
@@ -175,7 +116,7 @@ static const MenuItem kMenuGun[] = {
     {MGunF,"FORWARD OFFSET","MILLIMETRES; ADJUST IN FIVE MM STEPS"},
     {MGunR,"RIGHT OFFSET","MILLIMETRES; ADJUST IN FIVE MM STEPS"},
     {MGunU,"UP OFFSET","MILLIMETRES; ADJUST IN FIVE MM STEPS"},
-    {MResetGun,"RESET GUN ALIGNMENT","RESTORE DEFAULT LEFT AND RIGHT PISTOL OFFSETS ONLY"},
+    {MResetGun,"RESET GUN ALIGNMENT","RESTORE DEFAULT LEFT AND RIGHT GUN OFFSETS ONLY"},
     {MBack,"BACK","RETURN TO CALIBRATION"}
 };
 static const MenuItem kMenuFlat[] = {
@@ -184,8 +125,7 @@ static const MenuItem kMenuFlat[] = {
     {MFlatWidth,"WIDTH","METRES; DEFAULT 2.00. HEIGHT FOLLOWS THE PICTURE"},
     {MFlatHeight,"HEIGHT","METRES ABOVE OR BELOW EYE LEVEL; DEFAULT -0.10"},
     {MFlatControls,"MENU CONTROLS","EITHER STICK MOVES, A OR TRIGGER SELECTS, GRIPS PAGE"},
-    {MFlatCutscene,"CUTSCENES","FLAT: ON THIS SCREEN, B SKIPS. STEREO: AS BEFORE"},
-    {MBack,"BACK","RETURN TO CALIBRATION. RECENTER ALSO MOVES THE SCREEN"}
+    {MBack,"BACK","RETURN TO DISPLAY AND BODY. RECENTER ALSO MOVES THE SCREEN"}
 };
 static const MenuItem kMenuReset[] = {
     {MBack,"CANCEL","KEEP YOUR CURRENT SETTINGS"},
@@ -194,22 +134,17 @@ static const MenuItem kMenuReset[] = {
 static const MenuItem* MenuItems(int* count) {
 #define MENU_PAGE(n, a) case n: *count = (int)(sizeof(a)/sizeof(a[0])); return a
     switch(g_menuPage) {
-        MENU_PAGE(1,kMenuHands); MENU_PAGE(2,kMenuComfort); MENU_PAGE(3,kMenuGraphics);
-        MENU_PAGE(4,kMenuCalibration); MENU_PAGE(5,kMenuTrouble); MENU_PAGE(6,kMenuGun);
+        MENU_PAGE(2,kMenuComfort); MENU_PAGE(3,kMenuGraphics);
+        MENU_PAGE(4,kMenuCalibration); MENU_PAGE(6,kMenuGun);
         MENU_PAGE(7,kMenuReset); MENU_PAGE(8,kMenuControls); MENU_PAGE(9,kMenuFeel);
-        MENU_PAGE(10,kMenuAssists); MENU_PAGE(11,kMenuVignette); MENU_PAGE(12,kMenuHeight);
-        MENU_PAGE(13,kMenuFlat); MENU_PAGE(14,kMenuPhysical); MENU_PAGE(15,kMenuGuns);
-        default: *count=7; return kMenuRoot;
+        MENU_PAGE(13,kMenuFlat);
+        default: *count=(int)(sizeof(kMenuRoot)/sizeof(kMenuRoot[0])); return kMenuRoot;
     }
 #undef MENU_PAGE
 }
-// Gun alignment/reset/height sit under Calibration; Feel and Guns under Hands; Assists under Feel; Vignette under Comfort.
 static int MenuParentPage() {
-    if(g_menuPage==6||g_menuPage==7||g_menuPage==12||g_menuPage==13)return 4;
-    if(g_menuPage==9||g_menuPage==15)return 1;
-    if(g_menuPage==10)return 9;
-    if(g_menuPage==14)return 10;
-    if(g_menuPage==11)return 2;
+    if(g_menuPage==6||g_menuPage==7)return 4;
+    if(g_menuPage==13)return 3;
     return 0;
 }
 static void MenuMessage(const char* message) { strcpy_s(g_menuStatus,message); }
@@ -571,6 +506,7 @@ static void MenuResetGestures() {
 }
 static void MenuFinishClose() {
     g_menuOpen=false;g_menuClosing=false;g_menuOwnsPause=false;g_menuPausePending=false;
+    g_menuFromTheatre=false;g_menuLastQuadValid=false;
     g_menuInput.quarantine();MenuResetGestures();
 }
 static void HeightCancelCaptureIfActive() {
@@ -626,7 +562,7 @@ static void VrMenuHeightCaptureTick(XrTime when, bool focused, bool holdActive, 
         g_captureHoldProgress = 0.0f;
         g_menuInput.quarantine();
         if (res.stageCommitted) {
-            g_floorOracle.invalidate();
+            g_floorOracle.requestRefresh();
             g_localCalibratedBaseline = false;
             Log("[height] standing height calibrated: %.3f m (STAGE); trim reset to 0 mm",
                 res.committedHeightM);
@@ -658,13 +594,32 @@ static void MenuOpen(uint64_t now) {
     HeightCancelCaptureIfActive();
     InterlockedExchange(&g_menuBlocksGameplay,1);
     g_menuOpen=true;g_menuClosing=false;g_menuPage=g_menuRow=0;
+    g_menuFromTheatre=false;g_menuPlacement.valid=false;g_menuLastQuadValid=false;
     g_menuYUntil=0;MenuResetGestures();
     const int paused=MenuPaused();
     g_menuOwnsPause=false;g_menuPausePending=paused==0;
     if(g_menuPausePending) {
         g_menuPulseUntil=now+120;g_menuPauseDeadline=now+2500;MenuMessage("PAUSING GAME");
-    } else MenuMessage(paused==1?"GAME WAS ALREADY PAUSED":"PAUSE UNAVAILABLE - GAME MAY STILL BE RUNNING");
+    } else MenuMessage(paused==1?"CHANGES SAVE AUTOMATICALLY":"CHANGES SAVE AUTOMATICALLY");
     Log("[menu] opened; previous pause state %d",paused);
+}
+static void MenuOpenFromTheatre() {
+    HeightCancelCaptureIfActive();
+    InterlockedExchange(&g_menuBlocksGameplay,1);
+    g_menuOpen=true;g_menuClosing=false;g_menuPage=g_menuRow=0;
+    g_menuFromTheatre=true;g_menuOwnsPause=false;g_menuPausePending=false;
+    g_menuYUntil=0;g_menuLastQuadValid=false;MenuResetGestures();
+    g_menuInput.quarantine();
+    // Inherit the native theatre screen's exact world-locked placement so VR Settings
+    // opens seamlessly in the same spot as the game's own Options screen.
+    if (g_flatMode == 0 && g_flatPlacement.valid && g_xrSpace != XR_NULL_HANDLE) {
+        g_menuPlacement = g_flatPlacement;
+        g_menuPlacementSpace = g_xrSpace;
+    } else {
+        g_menuPlacement.valid = false;
+    }
+    MenuMessage("POINT AND CLICK, OR USE STICK + A   (B: BACK)");
+    Log("[menu] opened from native theatre screen");
 }
 static void MenuRestoreDefaults() {
     if(!MenuAtomicWrite(kVrShippedDefaults))return;
@@ -707,11 +662,15 @@ static void MenuActivate(MenuId id,int delta) {
     if(activate)delta=1;
     const auto choose=[&](bool current){return activate?!current:delta>0;};
     if(MenuBlockedItem(id)){MenuMessage("ENABLE THE REQUIRED FEATURE FIRST");return;}
-    if(id>=MPageHands && id<=MPageTrouble){g_menuPage=1+(id-MPageHands);g_menuRow=0;return;}
+    if(id>=MPageHands && id<=MPageTrouble){
+        g_menuPage=1+(id-MPageHands);g_menuRow=0;
+        if(g_menuPage==2)g_floorOracle.requestRefresh();
+        return;
+    }
     if(id==MPageFeel){g_menuPage=9;g_menuRow=0;return;}
     if(id==MPageAssists){g_menuPage=10;g_menuRow=0;return;}
     if(id==MPageVignette){g_menuPage=11;g_menuRow=0;return;}
-    if(id==MPageHeight){g_floorOracle.invalidate();g_menuPage=12;g_menuRow=0;return;}
+    if(id==MPageHeight){g_floorOracle.requestRefresh();g_menuPage=12;g_menuRow=0;return;}
     if(id==MPageFlat){g_menuPage=13;g_menuRow=0;return;}
     if(id==MPagePhysical){g_menuPage=14;g_menuRow=0;return;}
     if(id==MPageGuns){g_menuPage=15;g_menuRow=0;return;}
@@ -724,7 +683,7 @@ static void MenuActivate(MenuId id,int delta) {
     if(id==MRecenter){RecenterSixDof();MenuMessage("VIEW RECENTERED");return;}
     if(id==MCalibrateHeight){
         g_heightCfg.seatedMode=g_seatedMode;
-        g_floorOracle.invalidate();
+        g_floorOracle.requestRefresh();
         g_capturePrevTime=0;g_captureHoldProgress=0.f;
         const auto res=g_heightCapture.begin(g_heightCfg,g_pkMode!=PK_NONE,HeightPawnStandingOrMenu());
         MenuMessage(res.statusText);
@@ -739,10 +698,15 @@ static void MenuActivate(MenuId id,int delta) {
         g_sessionAutoEyeHeightM=0.f;
         g_localCalibratedBaseline=false;
         g_haveCrouchBaseline=false;
-        g_floorOracle.invalidate();
+        g_floorOracle.requestRefresh();
         g_crouchDebounce.reset();
         SaveMenuSettings();
-        MenuMessage("HEIGHT CALIBRATION RESET");
+        if(!g_seatedMode && g_pkMode==PK_NONE && HeightPawnStandingOrMenu()) {
+            PreGameHeightGateReopen();
+            MenuMessage("HEIGHT RESET - CALIBRATE NOW");
+        } else {
+            MenuMessage("HEIGHT CALIBRATION RESET");
+        }
         return;
     }
     if(id==MResetHints){
@@ -775,10 +739,10 @@ static void MenuActivate(MenuId id,int delta) {
                     mevr::height::kStandingTrimMinMm,mevr::height::kStandingTrimMaxMm);
             break;
         case MHeightCrouchRatio: {
-            static const float presets[]={0.f,.12f,.15f,.18f,.20f};
-            int index=2;float best=1e9f;
-            for(int i=0;i<5;++i){const float d=fabsf(g_heightCfg.crouchDropFraction-presets[i]);if(d<best){best=d;index=i;}}
-            g_heightCfg.crouchDropFraction=presets[(index+delta+5)%5];break;
+            static const float presets[]={0.f,.15f,.18f,.20f,.22f,.25f};
+            int index=3;float best=1e9f;
+            for(int i=0;i<6;++i){const float d=fabsf(g_heightCfg.crouchDropFraction-presets[i]);if(d<best){best=d;index=i;}}
+            g_heightCfg.crouchDropFraction=presets[(index+delta+6)%6];break;
         }
         case MTurnMode:g_snapTurning=choose(g_snapTurning);InterlockedExchange(&g_pendingSnapYaw,0);break;
         case MTurnSpeed:g_smoothTurnSpeed=(std::max)(.25f,(std::min)(2.f,g_smoothTurnSpeed+delta*.25f));break;
@@ -1042,22 +1006,84 @@ static bool MenuEnsureSwapchain() {
     if(FAILED(g_dev11->CreateTexture2D(&desc,nullptr,&g_menuUpload)))return false;
     g_menuPixels.resize(kMenuW*kMenuH);g_menuLastImage.clear();return true;
 }
-static void MenuRasterize(int count,const MenuItem* items,const char values[][64],const char* fpsText,const char* hintBanner=nullptr,uint32_t hintRgb=0) {
-        const bool bgra=g_scFormat==DXGI_FORMAT_B8G8R8A8_UNORM || g_scFormat==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-        const uint32_t green=bgra?0xFF00FF60:0xFF60FF00,black=0xFF000000,dim=bgra?0xFF007030:0xFF307000;
-        uint32_t bannerCol=green;
-        if(hintRgb!=0) {
-            const uint32_t r=(hintRgb>>16)&0xFF, g=(hintRgb>>8)&0xFF, b=hintRgb&0xFF;
-            bannerCol=bgra?(0xFF000000u|(r<<16)|(g<<8)|b):(0xFF000000u|(b<<16)|(g<<8)|r);
+static bool MenuIsAdjustable(MenuId id) {
+    return id<=MFps || id==MSize || id==MDistance || (id>=MDebug && id<=MGunU) ||
+           (id>=MController&&id<=MSeatedMode) || (id>=MFlatMode&&id<=MFlatCutscene);
+}
+static void MenuRowLayout(int count, int* outY0, int* outStep, int* outBoxOff, int* outBoxH) {
+    if (count >= 9)      { *outY0 = 140; *outStep = 62; *outBoxOff = 10; *outBoxH = 50; }
+    else if (count == 8) { *outY0 = 144; *outStep = 70; *outBoxOff = 12; *outBoxH = 56; }
+    else                 { *outY0 = 152; *outStep = 80; *outBoxOff = 14; *outBoxH = 64; }
+}
+static bool MenuPointerHoverAndClick(float u, float v, bool clicked, int* outHoverRow) {
+    if (outHoverRow) *outHoverRow = -1;
+    if (!g_menuOpen || g_menuClosing || g_heightCapture.isActive()) return false;
+    int count = 0;
+    const auto* items = MenuItems(&count);
+    if (count <= 0) return false;
+    int y0 = 0, step = 0, boxOff = 0, boxH = 0;
+    MenuRowLayout(count, &y0, &step, &boxOff, &boxH);
+    const int px = (int)(u * (float)kMenuW);
+    const int py = (int)(v * (float)kMenuH);
+    int hitRow = -1;
+    if (px >= 28 && px <= 1172) {
+        for (int i = 0; i < count; ++i) {
+            const int top = y0 + i * step - boxOff;
+            if (py >= top && py < top + boxH) { hitRow = i; break; }
         }
-        std::fill(g_menuPixels.begin(),g_menuPixels.end(),black);
+    }
+    if (outHoverRow) *outHoverRow = hitRow;
+    if (hitRow >= 0) {
+        g_menuRow = hitRow;
+        if (clicked) {
+            const MenuId id = items[hitRow].id;
+            if (MenuIsAdjustable(id) && px >= 760 && px < 960) {
+                MenuActivate(id, -1);
+            } else {
+                MenuActivate(id, 0);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+static uint32_t MenuColor(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
+    const bool bgra = g_scFormat == DXGI_FORMAT_B8G8R8A8_UNORM || g_scFormat == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    return bgra ? (((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b)
+                : (((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)g << 8) | r);
+}
+static void MenuRasterize(int count,const MenuItem* items,const char values[][64],const char* fpsText,const char* hintBanner=nullptr,uint32_t hintRgb=0) {
+        const uint32_t bgPanel = MenuColor(244, 246, 248); // Mirror's Edge crisp off-white
+        const uint32_t inkDark = MenuColor(24, 28, 34);    // Deep charcoal text
+        const uint32_t inkDim  = MenuColor(132, 142, 154); // Muted grey for blocked/meta text
+        const uint32_t red     = MenuColor(230, 36, 36);   // Runner Vision red
+        const uint32_t white   = MenuColor(255, 255, 255);
+        const uint32_t divider = MenuColor(208, 214, 220);
+        const uint32_t rowAlt  = MenuColor(234, 238, 242);
+        const uint32_t hudBg   = MenuColor(18, 22, 28);
+        uint32_t bannerCol = red;
+        if (hintRgb != 0) {
+            bannerCol = MenuColor((uint8_t)((hintRgb >> 16) & 0xFF),
+                                  (uint8_t)((hintRgb >> 8) & 0xFF),
+                                  (uint8_t)(hintRgb & 0xFF));
+        }
         if(g_menuOpen) {
-            static const char* titles[]={"MIRROR'S EDGE VR","HANDS AND MOVEMENT","COMFORT","GRAPHICS AND PERFORMANCE",
-                "CALIBRATION AND MENU","TROUBLESHOOTING","GUN ALIGNMENT","RESTORE DEFAULTS?","CONTROLLERS AND TURNING",
-                "PARKOUR FEEL","PARKOUR ASSISTS (EXP)","COMFORT EXTRAS","HEIGHT AND POSTURE","FLAT SCREEN",
+            std::fill(g_menuPixels.begin(), g_menuPixels.end(), bgPanel);
+            // Runner Vision red top bar & crisp frame border
+            MenuRect(0, 0, kMenuW, 10, red);
+            MenuRect(0, kMenuH - 4, kMenuW, 4, divider);
+            MenuRect(0, 0, 4, kMenuH, divider);
+            MenuRect(kMenuW - 4, 0, 4, kMenuH, divider);
+
+            static const char* titles[]={"VR SETTINGS","HANDS AND MOVEMENT","COMFORT AND HEIGHT","DISPLAY AND BODY",
+                "CALIBRATION","TROUBLESHOOTING","GUN ALIGNMENT","RESTORE DEFAULTS?","CONTROLS AND TURNING",
+                "MOVEMENT FEEL","PARKOUR ASSISTS","COMFORT EXTRAS","HEIGHT AND POSTURE","FLAT SCREEN",
                 "PHYSICAL INTERACTIONS","GUNS"};
-            MenuText(40,40,titles[g_menuPage],5,green);MenuRect(40,98,1120,3,green);
-            if(g_menuPage==12) {
+            MenuText(44, 34, titles[g_menuPage], 5, inkDark);
+            MenuText(950, 44, "MIRROR'S EDGE", 2, red);
+            MenuRect(44, 92, 1112, 3, red);
+
+            if(g_menuPage==2) {
                 char live[112];
                 if(g_heightSample.stageAvailable && g_heightSample.stageHeadValid)
                     sprintf_s(live,"FLOOR: STAGE   LIVE EYE: %.2f M   CROUCH DROP: %.2f M",
@@ -1068,54 +1094,70 @@ static void MenuRasterize(int count,const MenuItem* items,const char values[][64
                 else
                     sprintf_s(live,"FLOOR: LOCAL FALLBACK   CROUCH DROP: %.2f M",
                         (double)g_lastVerticalOffsets.thresholds.crouchDropM);
-                MenuText(40,108,live,2,green);
+                MenuText(44, 104, live, 2, inkDim);
             }
-            const int step=count>7?72:82;
-            const int boxOff=count>7?14:16;
-            const int boxH=count>7?60:68;
+            int y0 = 0, step = 0, boxOff = 0, boxH = 0;
+            MenuRowLayout(count, &y0, &step, &boxOff, &boxH);
+            const int textScale = count >= 9 ? 3 : 4;
+            const int charW = 6 * textScale;
             for(int i=0;i<count;++i) {
-                const int y=140+i*step;const bool selected=i==g_menuRow;
-                if(selected)MenuRect(28,y-boxOff,1144,boxH,green);
-                const uint32_t ink=selected?black:MenuBlockedItem(items[i].id)?dim:green;
-                const char* rowLabel=(items[i].id==MHeightFineTune && g_seatedMode)?"SEATED HEIGHT OFFSET":items[i].label;
-                MenuText(48,y,rowLabel,4,ink);
-                MenuText(1144-(int)strlen(values[i])*24,y,values[i],4,ink);
+                const int y = y0 + i * step;
+                const bool selected = (i == g_menuRow);
+                if (selected) {
+                    MenuRect(28, y - boxOff, 1144, boxH, red);
+                } else if (i % 2 == 1) {
+                    MenuRect(28, y - boxOff, 1144, boxH, rowAlt);
+                }
+                const uint32_t ink = selected ? white : (MenuBlockedItem(items[i].id) ? inkDim : inkDark);
+                const uint32_t valInk = selected ? white : (MenuBlockedItem(items[i].id) ? inkDim : red);
+                MenuText(48, y, items[i].label, textScale, ink);
+                if (values[i][0]) {
+                    MenuText(1148 - (int)strlen(values[i]) * charW, y, values[i], textScale, valInk);
+                }
             }
-            MenuRect(40,747,1120,2,green);
-            // Wrap help at a word boundary; three-pixel glyphs fit 62 characters.
-            const MenuId selectedId=items[g_menuRow].id;
-            std::string help=items[g_menuRow].help;
+            MenuRect(44, 742, 1112, 2, divider);
+            const MenuId selectedId = items[g_menuRow].id;
+            std::string help = items[g_menuRow].help;
             if(MenuBlockedItem(selectedId)) {
                 if(selectedId==MTurnSpeed)help="SELECT SMOOTH TURNING TO ADJUST ITS SPEED.";
                 else if(selectedId==MSnapAngle)help="SELECT SNAP TURNING TO ADJUST ITS ANGLE.";
-                else if(selectedId==MHeightFloorAlign)help=g_seatedMode?"DISABLED IN SEATED MODE. USE SEATED HEIGHT OFFSET.":"UNAVAILABLE WITHOUT OPENXR STAGE FLOOR SPACE.";
-                else if(selectedId==MHeightCrouchRatio)help="PHYSICAL CROUCH IS SUPPRESSED IN SEATED MODE. CHOICE IS REMEMBERED.";
+                else if(selectedId==MHeightFloorAlign)help="UNAVAILABLE WITHOUT OPENXR STAGE FLOOR SPACE.";
                 else if(g_standardControllerActive&&selectedId!=MFast)help="MOTION FEATURES RESUME WHEN YOU SWITCH BACK TO QUEST.";
                 else help="INACTIVE: ENABLE THE PARENT FEATURE FIRST. YOUR CHOICE IS REMEMBERED.";
             }
-            size_t split=help.size()>61?help.rfind(' ',61):std::string::npos;
-            if(split!=std::string::npos){MenuText(40,774,help.substr(0,split).c_str(),3,green);MenuText(40,805,help.substr(split+1).c_str(),3,green);}
-            else MenuText(40,774,help.c_str(),3,green);
-            if(g_heightCapture.isActive()) {
-                MenuRect(40,838,1120,16,dim);
-                const int fillW=(int)(1120.f*mevr::height::clampf(g_captureHoldProgress,0.f,1.f));
-                if(fillW>0)MenuRect(40,838,fillW,16,green);
+            size_t split = help.size() > 61 ? help.rfind(' ', 61) : std::string::npos;
+            if(split!=std::string::npos){
+                MenuText(44, 766, help.substr(0,split).c_str(), 3, inkDark);
+                MenuText(44, 798, help.substr(split+1).c_str(), 3, inkDark);
+            } else {
+                MenuText(44, 766, help.c_str(), 3, inkDark);
             }
-            MenuText(40,861,g_menuStatus,2,green);
-            MenuText(40,909,"STICK: SELECT / ADJUST   A / TRIGGER: CONFIRM",3,green);
-            MenuText(40,949,"B: BACK   HOLD Y: CLOSE",3,green);MenuText(960,949,fpsText,3,green);
+            if(g_heightCapture.isActive()) {
+                MenuRect(44, 836, 1112, 18, divider);
+                const int fillW=(int)(1112.f*mevr::height::clampf(g_captureHoldProgress,0.f,1.f));
+                if(fillW>0)MenuRect(44, 836, fillW, 18, red);
+            }
+            MenuText(44, 864, g_menuStatus, 2, red);
+            MenuRect(44, 896, 1112, 2, divider);
+            MenuText(44, 914, "LASER + TRIGGER OR STICK + A: SELECT / ADJUST", 3, inkDim);
+            MenuText(44, 952, "B: BACK   HOLD Y: CLOSE", 3, inkDim);
+            MenuText(980, 952, fpsText, 3, inkDim);
         } else {
-            if(fpsText && fpsText[0])MenuText(20,20,fpsText,5,green);
+            std::fill(g_menuPixels.begin(), g_menuPixels.end(), hudBg);
+            if(fpsText && fpsText[0]) {
+                MenuRect(0, 0, 300, 4, red);
+                MenuText(20, 22, fpsText, 5, white);
+            }
             if(hintBanner && hintBanner[0]) {
-                MenuRect(2,102,1196,2,bannerCol);MenuRect(2,186,1196,2,bannerCol);
-                MenuRect(2,102,2,86,bannerCol);MenuRect(1196,102,2,86,bannerCol);
-                const int textW=(int)strlen(hintBanner)*18;
-                const int x=(std::max)(16,(kMenuW-textW)/2);
-                MenuText(x,134,hintBanner,3,bannerCol);
+                MenuRect(2, 102, 1196, 3, bannerCol); MenuRect(2, 185, 1196, 3, bannerCol);
+                MenuRect(2, 102, 3, 86, bannerCol);   MenuRect(1195, 102, 3, 86, bannerCol);
+                const int textW = (int)strlen(hintBanner) * 18;
+                const int x = (std::max)(16, (kMenuW - textW) / 2);
+                MenuText(x, 134, hintBanner, 3, white);
             }
         }
 }
-static int VrMenuLayers(XrCompositionLayerQuad* outLayers,int maxLayers) {
+static int VrMenuLayers(XrTime when, XrCompositionLayerQuad* outLayers, int maxLayers) {
     static double fpsAt=0;static int fpsFrames=0;static float fps=0;
     const double now=NowMs();++fpsFrames;
     if(now-fpsAt>=500){fps=(float)(fpsFrames*1000.0/(now-fpsAt));fpsFrames=0;fpsAt=now;}
@@ -1130,14 +1172,14 @@ static int VrMenuLayers(XrCompositionLayerQuad* outLayers,int maxLayers) {
         ? g_hintTracker.current() : mevr::Hint::None;
     const char* hintBanner=disarmHint[0]?disarmHint:((activeHint!=mevr::Hint::None)?mevr::hintText(activeHint):"");
     const bool showHint=hintBanner[0]!='\0';
-    if(!g_menuOpen && !g_menuFps && !showHint)return 0;
-    if(maxLayers<=0 || !MenuEnsureSwapchain())return 0;
+    if(!g_menuOpen && !g_menuFps && !showHint){g_menuLastQuadValid=false;return 0;}
+    if(maxLayers<=0 || !MenuEnsureSwapchain()){g_menuLastQuadValid=false;return 0;}
     int count=0;const auto* items=MenuItems(&count);
     std::string signature=g_menuStatus;signature+=std::to_string(g_menuPage)+":"+std::to_string(g_menuRow);
-    signature+=g_menuOpen?"OPEN":"HUD";
+    signature+=g_menuOpen?"OPEN_ME":"HUD_ME";
     char fpsText[48];sprintf_s(fpsText,"%.0f FPS",(double)fps);
     if(g_menuOpen || g_menuFps)signature+=fpsText;
-    if(g_menuOpen && g_menuPage==12) {
+    if(g_menuOpen && g_menuPage==2) {
         char liveSig[64];
         sprintf_s(liveSig,"|HT:%d:%d:%.2f:%d",(int)g_heightSample.stageAvailable,
             (int)g_heightSample.stageHeadValid,(double)g_heightSample.stageHeadY,
@@ -1152,22 +1194,51 @@ static int VrMenuLayers(XrCompositionLayerQuad* outLayers,int maxLayers) {
         g_menuLastImage=signature;
     }
     uint32_t index=0;XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    if(XR_FAILED(xrAcquireSwapchainImage(g_menuSwap,&ai,&index)))return 0;
+    if(XR_FAILED(xrAcquireSwapchainImage(g_menuSwap,&ai,&index))){g_menuLastQuadValid=false;return 0;}
     XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};wi.timeout=XR_INFINITE_DURATION;
     const bool ready=XR_SUCCEEDED(xrWaitSwapchainImage(g_menuSwap,&wi));
     if(ready && index<g_menuImages.size())g_ctx11->CopyResource(g_menuImages[index],g_menuUpload);
     XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
     const bool released=XR_SUCCEEDED(xrReleaseSwapchainImage(g_menuSwap,&ri));
-    if(!ready || !released)return 0;
+    if(!ready || !released){g_menuLastQuadValid=false;return 0;}
     int emitted=0;
     if(g_menuOpen) {
-        auto& layer=outLayers[emitted++];
-        layer={XR_TYPE_COMPOSITION_LAYER_QUAD};layer.space=g_viewSpace;layer.eyeVisibility=XR_EYE_VISIBILITY_BOTH;
-        layer.pose.orientation.w=1;layer.subImage.swapchain=g_menuSwap;
-        layer.pose.position={0,-.10f,-g_menuDistance};layer.size={g_menuSize,g_menuSize*kMenuH/kMenuW};
-        layer.subImage.imageRect={{0,0},{kMenuW,kMenuH}};
+        if (g_menuPlacementSpace != g_xrSpace) {
+            g_menuPlacementSpace = g_xrSpace;
+            g_menuPlacement.valid = false;
+        }
+        const float panelDist = g_menuFromTheatre ? g_flatDistance : g_menuDistance;
+        const float panelW    = g_menuFromTheatre ? (std::min)(1.65f, g_flatWidth * 0.85f) : g_menuSize;
+        const float panelH    = panelW * (float)kMenuH / (float)kMenuW;
+        if (!g_menuPlacement.valid && g_xrSpace != XR_NULL_HANDLE) {
+            mevr::FlatVec3 head; mevr::FlatQuat headQ;
+            if (FlatLocateHead(when, &head, &headQ)) {
+                float yaw = 0.0f;
+                mevr::flatHeadYaw(headQ, &yaw);
+                g_menuPlacement = mevr::flatPlace(head, yaw, panelDist, -0.05f);
+            }
+        }
+        auto& layer = outLayers[emitted++];
+        layer = { XR_TYPE_COMPOSITION_LAYER_QUAD };
+        layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        layer.subImage.swapchain = g_menuSwap;
+        layer.subImage.imageRect = { {0, 0}, {kMenuW, kMenuH} };
+        layer.size = { panelW, panelH };
+        if (g_menuPlacement.valid && g_xrSpace != XR_NULL_HANDLE) {
+            layer.space = g_xrSpace;
+            layer.pose.position = { g_menuPlacement.centre.x, g_menuPlacement.centre.y, g_menuPlacement.centre.z };
+            layer.pose.orientation = { g_menuPlacement.orientation.x, g_menuPlacement.orientation.y,
+                                       g_menuPlacement.orientation.z, g_menuPlacement.orientation.w };
+        } else {
+            layer.space = g_viewSpace;
+            layer.pose.orientation.w = 1;
+            layer.pose.position = { 0, -.08f, -panelDist };
+        }
+        g_menuLastQuad = layer;
+        g_menuLastQuadValid = true;
         return emitted;
     }
+    g_menuLastQuadValid = false;
     if(g_menuFps && emitted<maxLayers) {
         auto& layer=outLayers[emitted++];
         layer={XR_TYPE_COMPOSITION_LAYER_QUAD};layer.space=g_viewSpace;layer.eyeVisibility=XR_EYE_VISIBILITY_BOTH;
@@ -1183,4 +1254,201 @@ static int VrMenuLayers(XrCompositionLayerQuad* outLayers,int maxLayers) {
         layer.subImage.imageRect={{0,100},{1200,90}};
     }
     return emitted;
+}
+
+// ---- Pre-game first-launch height calibration screen (world-locked in the void) ----
+static mevr::PreGameHeightGate g_preGameHeightGate;
+static XrTime                  g_preGamePrevTime = 0;
+static mevr::FlatPlacement     g_preGamePlacement;
+static mevr::FlatVec3          g_preGameLastHead;
+static bool                    g_preGameHaveLastHead = false;
+static XrSpace                 g_preGamePlacementSpace = XR_NULL_HANDLE;
+
+static void PreGameHeightGateSpaceSwapped() {
+    g_preGamePlacement.valid = false;
+    g_preGameHaveLastHead = false;
+    g_preGamePlacementSpace = XR_NULL_HANDLE;
+}
+
+static void PreGameHeightGateReopen() {
+    g_heightCfg.seatedMode = g_seatedMode;
+    g_preGameHeightGate.reset();
+    if (g_preGameHeightGate.evaluateStartup(g_heightCfg)) {
+        g_floorOracle.requestRefresh();
+        PreGameHeightGateSpaceSwapped();
+        g_preGamePrevTime = 0;
+        if (g_menuOpen) MenuFinishClose();
+        Log("[height] height calibration screen reopened after reset");
+    }
+}
+
+static bool PreGameHeightGateActive() {
+    g_heightCfg.seatedMode = g_seatedMode;
+    if (!g_preGameHeightGate.evaluated) {
+        if (g_preGameHeightGate.evaluateStartup(g_heightCfg)) {
+            g_floorOracle.requestRefresh();
+            PreGameHeightGateSpaceSwapped();
+            g_preGamePrevTime = 0;
+            Log("[height] pre-game height calibration opened (StandingEyeHeightM unset)");
+        }
+    }
+    return g_preGameHeightGate.active;
+}
+
+static void PreGameHeightGateTick(XrTime when, bool focused, bool holdActive, bool seatedPressed, bool skipPressed) {
+    if (!g_preGameHeightGate.active) return;
+    float dt = 1.0f / 72.0f;
+    if (g_preGamePrevTime != 0 && when > g_preGamePrevTime) {
+        dt = (float)((double)(when - g_preGamePrevTime) * 1e-9);
+    }
+    g_preGamePrevTime = when;
+    g_heightCfg.seatedMode = g_seatedMode;
+    const auto res = g_preGameHeightGate.tick(
+        g_heightSample, focused, holdActive, seatedPressed, skipPressed, dt, &g_heightCfg);
+    HeightSendCaptureHaptic(res.haptic);
+    if (res.action == mevr::PreGameAction::None) return;
+
+    g_preGamePrevTime = 0;
+    g_menuInput.quarantine();
+    FlatScreenSettingsChanged();
+    if (res.action == mevr::PreGameAction::CalibratedStage) {
+        g_floorOracle.requestRefresh();
+        g_localCalibratedBaseline = false;
+        SaveMenuSettings();
+        Log("[height] pre-game standing height calibrated: %.3f m (STAGE); saved to mevr.ini",
+            res.committedHeightM);
+    } else if (res.action == mevr::PreGameAction::CalibratedLocal) {
+        g_crouchBaselineY = res.committedLocalY;
+        g_haveCrouchBaseline = true;
+        g_localCalibratedBaseline = true;
+        Log("[height] pre-game LOCAL baseline calibrated at head Y %+.3f m", res.committedLocalY);
+    } else if (res.action == mevr::PreGameAction::SwitchToSeated) {
+        HeightApplySeatedToggle(true);
+        SaveMenuSettings();
+        Log("[height] pre-game calibration switched to Seated mode; saved to mevr.ini");
+    } else if (res.action == mevr::PreGameAction::Skipped) {
+        Log("[height] pre-game height calibration skipped for this session");
+    }
+}
+
+static void MenuRasterizePreGameHeight() {
+    const uint32_t bgPanel = MenuColor(244, 246, 248);
+    const uint32_t inkDark = MenuColor(24, 28, 34);
+    const uint32_t inkDim  = MenuColor(120, 130, 142);
+    const uint32_t red     = MenuColor(230, 36, 36);
+    const uint32_t divider = MenuColor(208, 214, 220);
+    std::fill(g_menuPixels.begin(), g_menuPixels.end(), bgPanel);
+
+    MenuRect(0, 0, kMenuW, 10, red);
+    MenuRect(0, kMenuH - 4, kMenuW, 4, divider);
+    MenuRect(0, 0, 4, kMenuH, divider);
+    MenuRect(kMenuW - 4, 0, 4, kMenuH, divider);
+
+    MenuText(50, 48, "HEIGHT CALIBRATION", 5, inkDark);
+    MenuText(950, 56, "MIRROR'S EDGE", 2, red);
+    MenuText(50, 106, "ONE-TIME SETUP BEFORE ENTERING THE GAME", 3, inkDim);
+    MenuRect(50, 144, 1100, 3, red);
+
+    char live[112];
+    if (g_heightSample.stageAvailable && g_heightSample.stageHeadValid) {
+        sprintf_s(live, "FLOOR TRACKING: STAGE    LIVE EYE HEIGHT: %.2f M",
+            (double)g_heightSample.stageHeadY);
+    } else if (g_heightSample.stageAvailable) {
+        sprintf_s(live, "FLOOR TRACKING: STAGE    WAITING FOR TRACKED HEAD...");
+    } else {
+        sprintf_s(live, "FLOOR TRACKING: LOCAL FALLBACK (NO STAGE FLOOR)");
+    }
+    MenuText(50, 174, live, 3, red);
+
+    MenuText(50, 252, "1. STAND UP STRAIGHT ON LEVEL GROUND", 4, inkDark);
+    MenuText(50, 320, "2. LOOK STRAIGHT AHEAD (LEVEL GAZE)", 4, inkDark);
+    MenuText(50, 388, "3. HOLD BOTH GRIPS OR A FOR 1.0 SECOND", 4, inkDark);
+    MenuText(50, 456, "4. RELEASE TO SAVE AND ENTER THE GAME", 4, inkDark);
+
+    const float prog = mevr::height::clampf(g_preGameHeightGate.holdProgress, 0.0f, 1.0f);
+    MenuRect(50, 548, 1100, 44, divider);
+    const int fillW = (int)(1100.0f * prog);
+    if (fillW > 0) MenuRect(50, 548, fillW, 44, red);
+    char pct[32];
+    sprintf_s(pct, "HOLD PROGRESS: %3.0f%%", (double)(prog * 100.0f));
+    MenuText(50, 610, pct, 3, inkDark);
+
+    const char* status = (g_preGameHeightGate.statusText && g_preGameHeightGate.statusText[0])
+                         ? g_preGameHeightGate.statusText
+                         : "STAND STRAIGHT, LOOK LEVEL, HOLD BOTH GRIPS OR A FOR 1.0 S";
+    MenuRect(50, 676, 1100, 2, divider);
+    MenuText(50, 706, status, 3, red);
+
+    MenuRect(50, 824, 1100, 2, divider);
+    MenuText(50, 856, "GRIPS / A: CALIBRATE STANDING HEIGHT    B: SKIP", 3, inkDark);
+    MenuText(50, 912, "SAVED TO MEVR.INI - RECALIBRATE ANYTIME IN VR SETTINGS", 2, inkDim);
+}
+
+static int PreGameHeightGateLayers(XrTime when, XrCompositionLayerQuad* outLayers, int maxLayers) {
+    if (!g_preGameHeightGate.active || maxLayers <= 0 || !MenuEnsureSwapchain()) return 0;
+
+    char sig[256];
+    sprintf_s(sig, "PREGAME|%d|%d|%.2f|%d|%s",
+        (int)g_heightSample.stageAvailable,
+        (int)g_heightSample.stageHeadValid,
+        (double)g_heightSample.stageHeadY,
+        (int)(g_preGameHeightGate.holdProgress * 100.0f),
+        g_preGameHeightGate.statusText ? g_preGameHeightGate.statusText : "");
+    if (g_menuLastImage != sig) {
+        MenuRasterizePreGameHeight();
+        g_ctx11->UpdateSubresource(g_menuUpload, 0, nullptr, g_menuPixels.data(), kMenuW * 4, 0);
+        g_menuLastImage = sig;
+    }
+
+    uint32_t index = 0;
+    XrSwapchainImageAcquireInfo ai{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
+    if (XR_FAILED(xrAcquireSwapchainImage(g_menuSwap, &ai, &index))) return 0;
+    XrSwapchainImageWaitInfo wi{ XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
+    wi.timeout = XR_INFINITE_DURATION;
+    const bool ready = XR_SUCCEEDED(xrWaitSwapchainImage(g_menuSwap, &wi));
+    if (ready && index < g_menuImages.size()) g_ctx11->CopyResource(g_menuImages[index], g_menuUpload);
+    XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+    const bool released = XR_SUCCEEDED(xrReleaseSwapchainImage(g_menuSwap, &ri));
+    if (!ready || !released) return 0;
+
+    // World-locked placement in LOCAL space so straightening posture / leveling gaze
+    // never drags the calibration panel with the headset.
+    if (g_preGamePlacementSpace != g_xrSpace) {
+        g_preGamePlacementSpace = g_xrSpace;
+        g_preGamePlacement.valid = false;
+        g_preGameHaveLastHead = false;
+    }
+    const float panelDistM  = 1.80f;
+    const float panelWidthM = 1.50f;
+    const float panelHeightM = panelWidthM * (float)kMenuH / (float)kMenuW;
+
+    mevr::FlatVec3 head;
+    mevr::FlatQuat headQ;
+    if (FlatLocateHead(when, &head, &headQ)) {
+        if (mevr::flatNeedsPlacement(g_preGamePlacement, g_preGameHaveLastHead, g_preGameLastHead, head)) {
+            float yaw = g_preGamePlacement.yaw;
+            mevr::flatHeadYaw(headQ, &yaw);
+            g_preGamePlacement = mevr::flatPlace(head, yaw, panelDistM, 0.0f);
+        }
+        g_preGameLastHead = head;
+        g_preGameHaveLastHead = true;
+    }
+
+    auto& layer = outLayers[0];
+    layer = { XR_TYPE_COMPOSITION_LAYER_QUAD };
+    layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+    layer.subImage.swapchain = g_menuSwap;
+    layer.subImage.imageRect = { {0, 0}, {kMenuW, kMenuH} };
+    layer.size = { panelWidthM, panelHeightM };
+    if (g_preGamePlacement.valid && g_xrSpace != XR_NULL_HANDLE) {
+        layer.space = g_xrSpace;
+        layer.pose.position = { g_preGamePlacement.centre.x, g_preGamePlacement.centre.y, g_preGamePlacement.centre.z };
+        layer.pose.orientation = { g_preGamePlacement.orientation.x, g_preGamePlacement.orientation.y,
+                                   g_preGamePlacement.orientation.z, g_preGamePlacement.orientation.w };
+    } else {
+        layer.space = g_viewSpace;
+        layer.pose.position = { 0.0f, 0.0f, -panelDistM };
+        layer.pose.orientation = { 0.0f, 0.0f, 0.0f, 1.0f };
+    }
+    return 1;
 }

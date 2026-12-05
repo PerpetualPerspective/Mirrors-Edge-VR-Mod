@@ -43,6 +43,7 @@ static volatile LONG  g_fgScan = 0;            // 0 idle, 1 running, 2 published
 static fg::Box            g_fgVolume[kFgMaxVolumes];
 static int            g_fgVolumeCount = 0;
 static uintptr_t      g_fgScannedPawn = 0;
+static LONG           g_fgScannedGen = -1;
 static double         g_fgScanAt = 0.0;
 
 static DWORD WINAPI FreeGripScanThread(LPVOID)
@@ -387,9 +388,11 @@ static void FreeGripGameTick(uintptr_t pawn, int moveState)
             InterlockedExchange(&g_fgScan, 0);
             Log("[freegrip] %d of %ld pipes bounded", k, (long)n);
         }
-        if (g_fgScan == 0 && (pawn != g_fgScannedPawn || now - g_fgScanAt > 30000.0) &&
+        const LONG fgPawnGen = InterlockedCompareExchange(&g_pawnGeneration, 0, 0);
+        if (g_fgScan == 0 && (pawn != g_fgScannedPawn || fgPawnGen != g_fgScannedGen || now - g_fgScanAt > 30000.0) &&
             InterlockedCompareExchange(&g_fgScan, 1, 0) == 0) {
             g_fgScannedPawn = pawn;
+            g_fgScannedGen = fgPawnGen;
             g_fgScanAt = now;
             HANDLE th = CreateThread(nullptr, 0, FreeGripScanThread, nullptr, 0, nullptr);
             if (th) CloseHandle(th); else InterlockedExchange(&g_fgScan, 0);
@@ -470,6 +473,16 @@ static void FreeGripGameTick(uintptr_t pawn, int moveState)
                 r.ok = false;
                 r.why = "the edge is at your feet (on the ground: that is the floor you are on)";
             }
+            // A valve wheel is turned, not climbed: its rim traces as an edge (2026-12-06 run: the
+            // top of the wheel was grabbed and climbed, ending the valve turn half-way).
+            if (r.ok) {
+                const float a[3] = { r.anchor.x, r.anchor.y, r.anchor.z };
+                const float h3[3] = { hi.handWorld.x, hi.handWorld.y, hi.handWorld.z };
+                if (PhysPointOnValveWheel(a, 25.0f) || PhysPointOnValveWheel(h3, 15.0f)) {
+                    r.ok = false;
+                    r.why = "that is a valve wheel (turn it, do not climb it)";
+                }
+            }
             return r;
         };
         const fg::Event ev = fg::stepHand(g_fgHand[i], in[i], moveState, dt, c, probe, &pr);
@@ -479,6 +492,15 @@ static void FreeGripGameTick(uintptr_t pawn, int moveState)
             Log("*** [freegrip] %s grabbed %s (%s) at (%.0f %.0f %.0f) in move %d, %d traces%s",
                 side, FgKindName(pr.kind), pr.why, pr.anchor.x, pr.anchor.y, pr.anchor.z, moveState, pr.traces,
                 pr.hasTop ? " - can climb over" : "");
+            {
+                // Anything caught near a valve: where, relative to the wheel (to judge the zone).
+                const float a[3] = { pr.anchor.x, pr.anchor.y, pr.anchor.z };
+                PhysValveRel vr;
+                if (PhysValveRelOf(a, &vr))
+                    Log("[freegrip] %s grab is near a valve wheel: %.0f UU out from its face, %.0f right, %.0f up"
+                        " (radial %.0f, rim %.0f, half thick %.0f) - outside the no-grab zone", side, vr.axial,
+                        vr.right, vr.up, vr.radial, vr.rimR, vr.halfThick);
+            }
             if (pr.kind == fg::Kind::Pipe)
                 Log("[freegrip] %s hand drawn on the pipe surface, %.1f UU from the controller", side,
                     fg::len(pr.shown - pr.anchor));

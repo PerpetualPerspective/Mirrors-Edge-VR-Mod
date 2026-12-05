@@ -235,8 +235,9 @@ static void FlatScreenFrameEnd(int layerKind)
 }
 
 // The world screen holds the head while it is shown; a flat cutscene holds it from the frame it
-// starts (in either screen mode), so the cutscene camera is never turned by the head.
-static bool FlatScreenOwnsHead() { return g_flatOwnsHead || g_cutsceneFlat; }
+// starts (in either screen mode) — including frame 0 of TdMove_Cutscene / bCinematicMode before
+// CutsceneDetector's 2-frame debounce — so ApplyHeadTracking never overwrites the leveled pitch.
+static bool FlatScreenOwnsHead() { return g_flatOwnsHead || g_cutsceneFlat || g_cutsceneHoldHead; }
 static bool FlatScreenMenuInputWanted() { return g_flatMenuWanted; }
 static bool FlatScreenCutscenePadWanted() { return g_flatCutscenePad; }
 
@@ -322,29 +323,6 @@ static void CutsceneApply(const mevr::CutsceneSignals& s, const char* viewClass)
         g_cutsceneStartFrame = g_frames;
         // A pipe's absolute yaw reference must not outlive a scene that moved the player.
         g_climbYawRefOk = false; g_climbYawHold = 0;
-        // First-person bCinematicMode cutscenes (e.g. Ropeburn boss fight) layer head animation on
-        // top of Controller.Rotation without always zeroing Pitch. Clear any VR head-tilt pitch
-        // carried in across the trigger once on entry so the flat-screen cutscene plays level,
-        // while leaving the game free to pitch the camera itself afterward.
-        if (g_cutsceneMode == 0 && s.viewTargetIsPawn &&
-            (reason == mevr::CutsceneReason::Cinematic ||
-             reason == mevr::CutsceneReason::CutsceneMove ||
-             reason == mevr::CutsceneReason::Scripted) &&
-            g_offActorRotation >= 0 && LooksLikePlayerController(g_playerCtl)) {
-            int32_t pitch = 0;
-            if (SafeRead(g_playerCtl + g_offActorRotation, &pitch, sizeof(pitch))) {
-                int32_t signedPitch = pitch & 0xFFFF;
-                if (signedPitch > 32767) signedPitch -= 65536;
-                if (signedPitch != 0) {
-                    const int32_t zero = 0;
-                    SIZE_T wrote = 0;
-                    WriteProcessMemory(GetCurrentProcess(), (LPVOID)(g_playerCtl + g_offActorRotation),
-                                       &zero, sizeof(zero), &wrote);
-                    Log("[cine] leveled controller pitch %.1f -> 0.0 deg on cutscene start",
-                        (float)signedPitch * (360.0f / 65536.0f));
-                }
-            }
-        }
         Log("*** [cine] cutscene start (%s%s%s) - %s; game skip lock %s", mevr::cutsceneReasonName(reason),
             viewClass && viewClass[0] ? ", target class " : "", viewClass ? viewClass : "",
             g_cutsceneMode == 0 ? "shown on the flat screen; B or left stick click skips"
@@ -361,6 +339,55 @@ static void CutsceneApply(const mevr::CutsceneSignals& s, const char* viewClass)
         }
     }
     g_cutsceneFlat = g_cutscene.active && g_cutsceneMode == 0;
+    // First-person cutscenes (bCinematicMode / TdMove_Cutscene) layer CameraJoint animation on
+    // top of Controller.Rotation.Pitch. Clear the player's pre-cutscene VR head pitch ONCE on
+    // cutscene entry (f+0..f+1, before CutsceneDetector's 2-frame debounce), and hold head
+    // tracking immediately via g_cutsceneHoldHead — then stop writing Pitch so the cutscene's
+    // own scripted vertical look-at pans (e.g. tutorial scenes) play smoothly without fighting us.
+    const bool wantLevelPitch = (g_cutsceneMode == 0) && s.viewTargetIsPawn &&
+        (g_cutsceneFlat || s.cinematicMode || s.moveState == 93);
+    g_cutsceneHoldHead = wantLevelPitch;
+    static bool g_cutsceneLevelWasActive = false;
+    static long g_cutsceneLevelStartFrame = -1000;
+    if (wantLevelPitch && !g_cutsceneLevelWasActive) {
+        g_cutsceneLevelStartFrame = g_frames;
+    }
+    g_cutsceneLevelWasActive = wantLevelPitch;
+    const long sinceStart = g_frames - g_cutsceneLevelStartFrame;
+    if (wantLevelPitch && sinceStart <= 1 && g_offActorRotation >= 0 && LooksLikePlayerController(g_playerCtl)) {
+        int32_t pitch = 0;
+        if (SafeRead(g_playerCtl + g_offActorRotation, &pitch, sizeof(pitch))) {
+            int32_t signedPitch = pitch & 0xFFFF;
+            if (signedPitch > 32767) signedPitch -= 65536;
+            if (signedPitch != 0) {
+                const int32_t zero = 0;
+                SIZE_T wrote = 0;
+                WriteProcessMemory(GetCurrentProcess(), (LPVOID)(g_playerCtl + g_offActorRotation),
+                                   &zero, sizeof(zero), &wrote);
+                int32_t camRot[3] = { 0, 0, 0 };
+                if (g_offCamRot >= 0 && LooksLikePlayerPawn(g_playerPawn))
+                    SafeRead(g_playerPawn + g_offCamRot, camRot, sizeof(camRot));
+                int32_t camP = camRot[0] & 0xFFFF; if (camP > 32767) camP -= 65536;
+                Log("[cine] leveled entry controller pitch %.1f -> 0.0 deg (camPitch %.1f, move %u, cine %d, f+%ld)",
+                    (float)signedPitch * (360.0f / 65536.0f),
+                    (float)camP * (360.0f / 65536.0f),
+                    (unsigned)s.moveState, s.cinematicMode ? 1 : 0, sinceStart);
+            }
+        }
+        if (LooksLikePlayerPawn(g_playerPawn)) {
+            int32_t pPitch = 0;
+            if (SafeRead(g_playerPawn + g_offActorRotation, &pPitch, sizeof(pPitch))) {
+                int32_t sp = pPitch & 0xFFFF;
+                if (sp > 32767) sp -= 65536;
+                if (sp != 0) {
+                    const int32_t zero = 0;
+                    SIZE_T wrote = 0;
+                    WriteProcessMemory(GetCurrentProcess(), (LPVOID)(g_playerPawn + g_offActorRotation),
+                                       &zero, sizeof(zero), &wrote);
+                }
+            }
+        }
+    }
 }
 
 static void CutsceneTick()

@@ -140,6 +140,7 @@ Motion features:
   Punch:   Make a fist and hit the enemy with it. The fist must reach
            their body at 2 m/s or more (PunchSpeed); pull back before the
            next punch. Any free hand, also while the other holds a gun.
+           Crouched, it lands as the game's own crouched punch.
   Throw at enemies: a thrown gun that strikes an enemy at 3.5 m/s or
            more (ThrowHitSpeed) hits them once.
   Two-hand aim: Squeeze the free grip on the gun's fore-end to steer the
@@ -269,7 +270,8 @@ through it (or shove it with an open hand); on a beam, lean the way you want
 to go - tilt your head, hold your arms out like a pole and dip one hand, or
 shift your weight - and the hand on the side you are tipping buzzes; squat
 during a big drop to roll out of the landing; reach an open hand out slowly
-to press a button or turn a valve.
+to press a button or turn a valve (step away part-way and the wheel waits for
+you to grab it again).
 The release retains the tuned pistol alignment and bar-swing settings.
 The v0.2.2-alpha release has Debug Overlay off and Detailed Logging on.
 The example and compiled fallback use these same diagnostic defaults.

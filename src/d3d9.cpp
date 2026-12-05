@@ -184,7 +184,12 @@ static bool VrMenuInputTick(XrTime when, bool focused, bool y, bool a, bool b,
                             bool other, float x, float z, bool* shortY);
 static void VrMenuHeightCaptureTick(XrTime when, bool focused, bool holdActive, bool cancelPressed);
 static void HeightCancelCaptureIfActive();
-static int VrMenuLayers(XrCompositionLayerQuad* outLayers, int maxLayers);
+static bool PreGameHeightGateActive();
+static void PreGameHeightGateTick(XrTime when, bool focused, bool holdActive, bool seatedPressed, bool skipPressed);
+static int PreGameHeightGateLayers(XrTime when, XrCompositionLayerQuad* outLayers, int maxLayers);
+static void PreGameHeightGateSpaceSwapped();
+static bool VrMenuOwnsTheatre();
+static int VrMenuLayers(XrTime when, XrCompositionLayerQuad* outLayers, int maxLayers);
 // Flat virtual screen (flat_screen.inl), driven from the frame loop below its call sites.
 static void FlatScreenFillQuad(XrTime when, float aspect, XrCompositionLayerQuad* quad);
 static void FlatScreenFrameEnd(int layerKind);
@@ -197,6 +202,8 @@ static bool FlatScreenCutscenePadWanted();
 static int TheatrePointerTickAndLayers(XrTime when, const XrCompositionLayerQuad& screenQuad,
                                        XrCompositionLayerQuad* outLayers, int maxLayers);
 static bool TheatrePointerSuppressesPadTrigger();
+static bool TheatreMenuPointerAiming();
+static int TheatreMenuPointerTickForOpenMenu(XrTime when, XrCompositionLayerQuad* outLayer);
 static void TheatreSetTriggers(float leftTrig, float rightTrig);
 // Cutscene theatre (flat_screen.inl, decisions in cutscene_state.h). CutsceneTick runs once per
 // XR frame on the Present thread, which is also the thread that issues the game's draws, so
@@ -204,6 +211,7 @@ static void TheatreSetTriggers(float leftTrig, float rightTrig);
 // mono frame (no duplication, no forced FOV, no head corrections) for the flat screen.
 static void CutsceneTick();
 static volatile bool g_cutsceneFlat = false;
+static volatile bool g_cutsceneHoldHead = false; // frame-0 hold before CutsceneDetector's 2-frame debounce
 static volatile bool g_pauseMenuFlat = false; // game's native pause menu -> flat theatre screen
 static bool VrMenuSuppressesPauseFlat();
 // Free grip (docs/FREE_GRIP_SPEC.md): while a hand holds an edge, pipe or bar the mod moves the
@@ -2162,6 +2170,7 @@ static float  g_swingHoldFraction = 0.65f;   // SwingHoldFraction: sprint held d
 static float  g_hapticStrength = 1.0f;       // HapticStrength, 0..2
 static bool   g_hapticGrab = true, g_hapticWallRun = true, g_hapticLanding = true;
 static bool   g_hapticZipline = true, g_hapticStroke = false;
+static volatile LONG g_ziplineNearHint = 0;
 // Phase B (Experimental assists, all OFF by default) and Phase C (Comfort & one-time hints).
 static bool   g_jumpPower = false;           // B1: JumpPower = off
 static bool   g_wallJumpAssist = false;      // B2: WallJumpAssist = off
@@ -2215,6 +2224,7 @@ static void HeightInvalidateFloorAfterSpaceSwap()
     HeightCancelCaptureIfActive();
     RecenterSixDofOnSpaceChange();
     FlatScreenSpaceSwapped();
+    PreGameHeightGateSpaceSwapped();
 }
 
 static void HeightDestroyStageSpace()
@@ -2300,14 +2310,9 @@ static void PollHeadAndFloorSample(XrTime when)
     g_heightSample.floorValid = g_floorOracle.valid;
     g_heightSample.floorYInLocal = g_floorOracle.floorYInLocal;
 
-    // Non-persistent auto-seed in Standing STAGE mode when no calibrated height is saved yet.
-    if (!g_seatedMode && g_heightCfg.standingEyeHeightM <= 0.0f && g_sessionAutoEyeHeightM <= 0.0f &&
-        g_heightSample.stageHeadValid && g_startupStability.locked &&
-        mevr::height::isValidAutoSeedEyeHeight(g_heightSample.stageHeadY)) {
-        g_sessionAutoEyeHeightM = mevr::height::roundToMillimetre(g_heightSample.stageHeadY);
-        Log("[height] session auto-seeded standing eye height %.3f m (calibrate in menu to persist)",
-            g_sessionAutoEyeHeightM);
-    }
+    // Silent mid-game auto-seeding is disabled: uncalibrated Standing mode prompts on the
+    // world-locked pre-game calibration screen before entering the game so height never
+    // snaps unexpectedly after gameplay starts.
 }
 static bool   g_lastThrustStarted = false;
 static float  g_lastThrustUpSpeed = 0.0f;
@@ -8541,10 +8546,8 @@ static float ArmSwingEnvelope(XrTime when, float physX, float physY)
             ArmSwingCollapse((staleL && staleR) ? "not swinging"
                                                 : (staleL ? "left arm idle" : "right arm idle"));
             // Both idle is the player stopping, which may coast; one idle is the wave veto on
-            // foot, but while airborne/landing/rolling/sliding it must NOT wipe out SwingCoast.
-            const bool inTransit = mevr::MoveIsAirborne(g_feelMoveState) ||
-                                   mevr::MoveIsLanding(g_feelMoveState) ||
-                                   g_feelMoveState == 16;
+            // foot, but while airborne/landing/sliding/vaulting/wall-running/etc. it must NOT wipe out SwingCoast.
+            const bool inTransit = mevr::MovePreservesMomentum(g_feelMoveState);
             g_swingSoftStop = (staleL && staleR) || inTransit;
             return 0.0f;
         }
@@ -8555,8 +8558,7 @@ static float ArmSwingEnvelope(XrTime when, float physX, float physY)
             ? mevr::SwingStrokeAlternation::kCrouchMaxSameArm : mevr::SwingStrokeAlternation::kMaxSameArm);
         if (oneArm >= 0) {
             ArmSwingCollapse(oneArm == 0 ? "left arm only" : "right arm only");
-            g_swingSoftStop = mevr::MoveIsAirborne(g_feelMoveState) ||
-                              mevr::MoveIsLanding(g_feelMoveState) || g_feelMoveState == 16;
+            g_swingSoftStop = mevr::MovePreservesMomentum(g_feelMoveState);
             return 0.0f;
         }
     }
@@ -8580,9 +8582,7 @@ static float ArmSwingEnvelope(XrTime when, float physX, float physY)
         // for a crouch-roll / landing / slide: those must coast instead of zeroing speed.
         const bool jumped = g_swingJumpGraceUntil != 0;
         const double sinceGrace = jumped ? (double)(when - g_swingJumpGraceUntil) * 1e-9 : 1e9;
-        const bool inTransit = mevr::MoveIsAirborne(g_feelMoveState) ||
-                               mevr::MoveIsLanding(g_feelMoveState) ||
-                               g_feelMoveState == 16;
+        const bool inTransit = mevr::MovePreservesMomentum(g_feelMoveState);
         g_swingSoftStop = mevr::SwingStopAfterJumpCoasts(inTransit, jumped, sinceGrace);
         return 0.0f;
     }
@@ -8720,9 +8720,7 @@ static float ArmSwingDeflection(XrTime when, float physX, float physY)
     }
     if (!g_swingCoastOn || !g_armSwing) { g_swingCoast.reset(); return live; }
     const bool wasCoasting = g_swingCoast.coasting;
-    const bool preserveCoast = mevr::MoveIsAirborne(g_feelMoveState) ||
-                               mevr::MoveIsLanding(g_feelMoveState) ||
-                               g_feelMoveState == 16;
+    const bool preserveCoast = mevr::MovePreservesMomentum(g_feelMoveState);
     const float out = g_swingCoast.sample((double)when * 1e-9, live, g_swingSoftStop,
                                           preserveCoast, g_padWalkFloor);
     if (out > live) {
@@ -8959,7 +8957,10 @@ static void GestureHintsAndVignetteTick(XrTime when, int moveState, bool swingCr
 
     // Phase C2: one-time contextual gesture hints (gated on live 3D stereo gameplay so the
     // main menu's dummy pawn at origin never offers, times out, or retires hints).
-    const bool hintsActive = gameplayActive && g_motionHands && !g_standardControllerActive &&
+    // The zipline ride sets bIgnoreMoveInput, which gameplayActive treats as a cutscene; it is
+    // still the player's gameplay (2026-12-05: the ride hint never appeared because of this).
+    const bool ziplineRide = (moveState == 27 || moveState == 28) && g_sceneMatValid && g_submittedLayerKind == 1;
+    const bool hintsActive = (gameplayActive || ziplineRide) && g_motionHands && !g_standardControllerActive &&
                              g_menuBlocksGameplay == 0 && g_gestureHints && moveState >= 0;
     g_hintsGameplayActive = hintsActive;
     if (!hintsActive) {
@@ -9013,6 +9014,35 @@ static void GestureHintsAndVignetteTick(XrTime when, int moveState, bool swingCr
     }
     if (moveState == mevr::MoveWallRunJump) {
         g_hintTracker.succeeded(mevr::Hint::WallJump);
+    }
+
+    // ZipLineGrab: offered whenever the game's IntoZipLine.CanDoMove says a zipline is in reach
+    // (arms raised or not). Getting on retires it only if it was on screen long enough to be
+    // read; otherwise it is withdrawn and offered again at the next zipline. 2026-12-05 run: the
+    // player raised their arms early, the old block-only trigger never fired, and entry retired
+    // the hint unseen.
+    if (InterlockedExchange(&g_ziplineNearHint, 0) != 0 && moveState != 27 && moveState != 28) {
+        g_hintTracker.offer(mevr::Hint::ZipLineGrab);
+    }
+    if (moveState == 27 || moveState == 28) {
+        g_hintTracker.succeededIfSeen(mevr::Hint::ZipLineGrab, 1.5f);
+    }
+
+    // ZipLineDrop: while riding a zipline (28); dropping off retires it if it was read.
+    static bool wasZipLine = false;
+    if (moveState == 28) {
+        g_hintTracker.offer(mevr::Hint::ZipLineDrop);
+    } else if (wasZipLine) {
+        g_hintTracker.succeededIfSeen(mevr::Hint::ZipLineDrop, 1.5f);
+    }
+    wasZipLine = (moveState == 28);
+
+    // CoilJump: on a running jump after ThrustJump is learned; retire on Coil(61).
+    if (moveState == 11 && (g_hintTracker.isRetired(mevr::Hint::ThrustJump) || speed > 350.0f)) {
+        g_hintTracker.offer(mevr::Hint::CoilJump);
+    }
+    if (moveState == 61) {
+        g_hintTracker.succeeded(mevr::Hint::CoilJump);
     }
 
     g_hintTracker.tick(dt);
@@ -9450,6 +9480,7 @@ static bool XrSyncInput(XrTime when)
     if (synced != XR_SUCCESS || g_xrState != XR_SESSION_STATE_FOCUSED) {
         g_leftStickClick.quarantine();
         bool ignored = false;
+        PreGameHeightGateTick(when, false, false, false, false);
         VrMenuHeightCaptureTick(when, false, false, true);
         VrMenuInputTick(when, false, false, false, false, false, 0, 0, &ignored);
         ArmSwingSample(when, false);
@@ -9511,6 +9542,13 @@ static bool XrSyncInput(XrTime when)
             (fabsf(menuMX)>.2f&&fabsf(menuLX)>.2f)||(fabsf(menuMY)>.2f&&fabsf(menuLY)>.2f);
         const bool padAccept = (buttons&MEVR_PAD_A)!=0||physical.Gamepad.bRightTrigger>127;
         const bool padBack   = (buttons&MEVR_PAD_B)!=0;
+        if (PreGameHeightGateActive()) {
+            PreGameHeightGateTick(when, true, padAccept, false, padBack);
+            ArmSwingSample(when, false);
+            g_gripValue[0] = g_gripValue[1] = 0;
+            g_triggerValue[0] = g_triggerValue[1] = 0;
+            return true;
+        }
         if (g_heightCapture.isActive()) {
             VrMenuHeightCaptureTick(when, true, padAccept, padBack);
         }
@@ -9524,9 +9562,18 @@ static bool XrSyncInput(XrTime when)
         VrPublishStandardController(physical,shortY);
         return true;
     }
-    const bool menuAccept = bl(g_aA)||flt(g_aRTrig)>.5f;
+    const float lTrigNow = flt(g_aLTrig), rTrigNow = flt(g_aRTrig);
+    TheatreSetTriggers(lTrigNow, rTrigNow);
+    const bool menuAccept = bl(g_aA) || (!TheatreMenuPointerAiming() && rTrigNow > .5f);
     const bool menuBack   = bl(g_aB);
-    const bool captureHold = (flt(g_aLGrip)>=.70f && flt(g_aRGrip)>=.70f) || menuAccept;
+    const bool captureHold = (flt(g_aLGrip)>=.70f && flt(g_aRGrip)>=.70f) || bl(g_aA) || rTrigNow > .5f;
+    if (PreGameHeightGateActive()) {
+        PreGameHeightGateTick(when, true, captureHold, false, menuBack);
+        g_leftStickClick.reset(bl(g_aLClick));
+        ArmSwingSample(when, false);
+        MotionPunchTick(when);
+        return true;
+    }
     if (g_heightCapture.isActive()) {
         VrMenuHeightCaptureTick(when, true, captureHold, menuBack);
     }
@@ -9889,6 +9936,52 @@ static bool XrSyncInput(XrTime when)
             b |= MEVR_PAD_Y;
             // Empty-handed, the game thread takes the nearest gun if the game's own Y did nothing.
             if (yEdge) InterlockedExchange(&g_combatYPickupAt, (LONG)GetTickCount64() | 1);
+        }
+    }
+    // Tutorial disarm (TdMove_Disarm_Tutorial, state 18) holds the player in Snatch(18) waiting
+    // for Y to drop the disarmed weapon. Allow physically dropping/tossing the gun (releasing grip
+    // or a quick downward/outward hand drop) to send Y instead of forcing the Y face button.
+    {
+        static double s_snatchStartMs = -1.0;
+        static bool   s_snatchHadGrip = false;
+        static double s_tutDropYUntil = 0.0;
+        static double s_tutDropCooldownUntil = 0.0;
+        static bool   s_snatchIsTutorial = false;
+        const double nowMs = NowMs();
+        const bool inSnatch = (g_feelMoveState == 18) && g_motionHands && !g_standardControllerActive && !g_menuBlocksGameplay;
+        // Only the tutorial's disarm (TdMove_Disarm_Tutorial) waits for Y. A normal TdMOVE_Disarm
+        // and the VR takedown share state 18 and must never get an injected Y.
+        if (inSnatch && s_snatchStartMs < 0.0) {
+            char cls[64]{};
+            s_snatchIsTutorial = g_playerPawn && ReadMoveClassName(g_playerPawn, 18, cls, sizeof(cls), nullptr) &&
+                                 _stricmp(cls, "TdMove_Disarm_Tutorial") == 0;
+        }
+        if (inSnatch && s_snatchIsTutorial) {
+            if (s_snatchStartMs < 0.0) { s_snatchStartMs = nowMs; s_snatchHadGrip = false; }
+            const bool gripNow = (g_gripValue[0] > 0.55f) || (g_gripValue[1] > 0.55f);
+            const bool gripOpen = (g_gripValue[0] < 0.30f) && (g_gripValue[1] < 0.30f);
+            if (gripNow) s_snatchHadGrip = true;
+            if (nowMs - s_snatchStartMs > 1200.0 && nowMs >= s_tutDropCooldownUntil) {
+                const bool gripReleased = s_snatchHadGrip && gripOpen;
+                auto handToss = [](const ArmSwingHand& h) -> bool {
+                    if (!h.tracked) return false;
+                    const float spd = sqrtf(h.vel.x * h.vel.x + h.vel.y * h.vel.y + h.vel.z * h.vel.z);
+                    return (h.vel.y < -1.1f) || (spd > 1.6f);
+                };
+                const bool tossed = gripOpen && (handToss(g_swingL) || handToss(g_swingR));
+                if (gripReleased || tossed) {
+                    s_tutDropYUntil = nowMs + 120.0;
+                    s_tutDropCooldownUntil = nowMs + 600.0;
+                    s_snatchHadGrip = false;
+                    Log("[disarm] physical gun drop in Snatch(18) (%s) -> sending Y",
+                        gripReleased ? "grip released" : "hand drop/toss");
+                }
+            }
+            if (nowMs < s_tutDropYUntil) b |= MEVR_PAD_Y;
+        } else {
+            s_snatchStartMs = -1.0;
+            s_snatchHadGrip = false;
+            s_tutDropYUntil = 0.0;
         }
     }
     if (bl(g_aMenu))   b |= MEVR_PAD_START;
@@ -11523,38 +11616,42 @@ static void SubmitTestQuad()
     }
     perfQuad.close();
 
+    const bool preGameCalib = PreGameHeightGateActive();
+    const bool menuOwnsTheatre = !preGameCalib && VrMenuOwnsTheatre();
     const XrCompositionLayerBaseHeader* layers[6];
     uint32_t layerCount = 0;
-    if (stereoSubmitted) {
-        layers[0] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&proj);
-        layerCount = 1;
-    } else if (mevr::quadLayerReady(submitted, fs.shouldRender == XR_TRUE, g_quadHasImage,
-                                    g_swapchain != XR_NULL_HANDLE)) {
-        // Not submitted THIS frame but shouldRender: the copy or acquire failed (a hitch, a
-        // lost-device recovery). Resubmitting the last released image is valid OpenXR and keeps
-        // the compositor from showing nothing - a frame ended with zero layers goes black.
-        if (!submitted) {
-            static long reused = 0;
-            if (++reused <= 5 || reused % 600 == 0)
-                Log("[xr] quad image not refreshed this frame; resubmitting the last one (#%ld)", reused);
+    if (!preGameCalib && !menuOwnsTheatre) {
+        if (stereoSubmitted) {
+            layers[0] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&proj);
+            layerCount = 1;
+        } else if (mevr::quadLayerReady(submitted, fs.shouldRender == XR_TRUE, g_quadHasImage,
+                                        g_swapchain != XR_NULL_HANDLE)) {
+            // Not submitted THIS frame but shouldRender: the copy or acquire failed (a hitch, a
+            // lost-device recovery). Resubmitting the last released image is valid OpenXR and keeps
+            // the compositor from showing nothing - a frame ended with zero layers goes black.
+            if (!submitted) {
+                static long reused = 0;
+                if (++reused <= 5 || reused % 600 == 0)
+                    Log("[xr] quad image not refreshed this frame; resubmitting the last one (#%ld)", reused);
+            }
+            // ---- the flat virtual screen: world-locked by default, head-locked on request ----
+            //
+            // The quad first sat in LOCAL space while the game camera still followed the head, so
+            // the camera turned with the head while the screen slid out of view. It then moved to
+            // VIEW space (the reference project's "MonoTracked" rung) and rode the head. Now the
+            // default is a screen fixed in LOCAL in front of the player with the camera released
+            // from the head (ApplyHeadTracking asks FlatScreenOwnsHead), which is the stable,
+            // look-around presentation; FlatScreenMode = head keeps the riding quad.
+            // See flat_screen.inl.
+            quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+            quad.subImage.swapchain = g_swapchain;
+            quad.subImage.imageRect = { {0, 0}, {(int32_t)g_scW, (int32_t)g_scH} };
+            // Height follows the frame's aspect, so a 16:9 image is not stretched into a square.
+            const float aspect = (g_scH > 0) ? ((float)g_scW / (float)g_scH) : 1.0f;
+            FlatScreenFillQuad(fs.predictedDisplayTime, aspect, &quad);
+            layers[0] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&quad);
+            layerCount = 1;
         }
-        // ---- the flat virtual screen: world-locked by default, head-locked on request ----
-        //
-        // The quad first sat in LOCAL space while the game camera still followed the head, so
-        // the camera turned with the head while the screen slid out of view. It then moved to
-        // VIEW space (the reference project's "MonoTracked" rung) and rode the head. Now the
-        // default is a screen fixed in LOCAL in front of the player with the camera released
-        // from the head (ApplyHeadTracking asks FlatScreenOwnsHead), which is the stable,
-        // look-around presentation; FlatScreenMode = head keeps the riding quad.
-        // See flat_screen.inl.
-        quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-        quad.subImage.swapchain = g_swapchain;
-        quad.subImage.imageRect = { {0, 0}, {(int32_t)g_scW, (int32_t)g_scH} };
-        // Height follows the frame's aspect, so a 16:9 image is not stretched into a square.
-        const float aspect = (g_scH > 0) ? ((float)g_scW / (float)g_scH) : 1.0f;
-        FlatScreenFillQuad(fs.predictedDisplayTime, aspect, &quad);
-        layers[0] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&quad);
-        layerCount = 1;
     }
 
     // ---- the SUBMITTED layer, logged as truth, not intent ----
@@ -11615,23 +11712,40 @@ static void SubmitTestQuad()
     g_predTime   = fs.predictedDisplayTime;
     g_predPeriod = fs.predictedDisplayPeriod;
 
+    XrCompositionLayerQuad preGameLayers[1]{
+        { XR_TYPE_COMPOSITION_LAYER_QUAD }
+    };
     XrCompositionLayerQuad theatreLayers[2]{
         { XR_TYPE_COMPOSITION_LAYER_QUAD },
         { XR_TYPE_COMPOSITION_LAYER_QUAD }
     };
-    const int theatreLayerCount = (fs.shouldRender && !stereoSubmitted && layerCount > 0)
-        ? TheatrePointerTickAndLayers(fs.predictedDisplayTime, quad, theatreLayers, 2)
-        : 0;
-    for (int ti = 0; ti < theatreLayerCount && layerCount < 6; ++ti)
-        layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&theatreLayers[ti]);
-
     XrCompositionLayerQuad menuLayers[2]{
         { XR_TYPE_COMPOSITION_LAYER_QUAD },
         { XR_TYPE_COMPOSITION_LAYER_QUAD }
     };
-    const int menuLayerCount = fs.shouldRender ? VrMenuLayers(menuLayers, 2) : 0;
-    for (int mi = 0; mi < menuLayerCount && layerCount < 6; ++mi)
-        layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&menuLayers[mi]);
+    XrCompositionLayerQuad menuCursorLayer{ XR_TYPE_COMPOSITION_LAYER_QUAD };
+    if (preGameCalib) {
+        const int preCount = fs.shouldRender
+            ? PreGameHeightGateLayers(fs.predictedDisplayTime, preGameLayers, 1)
+            : 0;
+        for (int pi = 0; pi < preCount && layerCount < 6; ++pi)
+            layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&preGameLayers[pi]);
+    } else {
+        const int theatreLayerCount = (fs.shouldRender && !stereoSubmitted && layerCount > 0)
+            ? TheatrePointerTickAndLayers(fs.predictedDisplayTime, quad, theatreLayers, 2)
+            : 0;
+        for (int ti = 0; ti < theatreLayerCount && layerCount < 6; ++ti)
+            layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&theatreLayers[ti]);
+
+        const int menuLayerCount = fs.shouldRender ? VrMenuLayers(fs.predictedDisplayTime, menuLayers, 2) : 0;
+        for (int mi = 0; mi < menuLayerCount && layerCount < 6; ++mi)
+            layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&menuLayers[mi]);
+
+        if (fs.shouldRender && layerCount < 6 &&
+            TheatreMenuPointerTickForOpenMenu(fs.predictedDisplayTime, &menuCursorLayer) > 0) {
+            layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&menuCursorLayer);
+        }
+    }
     if (fs.shouldRender && layerCount == 0) {
         // Only before the first image exists (nothing to reuse yet). Counted, not hidden.
         static long empty = 0;
@@ -16097,7 +16211,7 @@ static void ApplyHeadTracking(XrTime when)
     // must not also turn the camera inside it. A cutscene on the flat screen (either screen
     // mode) holds as well, so the cutscene camera stays intact. Same hold as above: gameplay
     // resumes from the current head pose and the yaw the game left the controller with.
-    if(FlatScreenOwnsHead()) {
+    if(FlatScreenOwnsHead() || PreGameHeightGateActive()) {
         HoldHeadReference(hy,hp);
         return;
     }
@@ -17700,6 +17814,7 @@ int g_offCamViewTarget = -1;
 int g_offCamDefaultFOV = -1;   // Camera::DefaultFOV - the denominator of PlayerController::LODDistanceFactor
 
 uintptr_t g_playerPawn = 0;
+volatile LONG g_pawnGeneration = 0;   // increments on every pawn clear/acquire so reused addresses still re-scan
 int       g_lastYawWrite = 0;         // last delta the head write applied - read by the climb trace
 int32_t   g_lastHeadYawPub = 0;       // ...and the head yaw it was derived from
 int32_t   g_lastHeadPitchPub = 0;     // ...and the head pitch, for the climb shake
@@ -17767,7 +17882,7 @@ bool LooksLikePlayerPawn(uintptr_t obj)
 uintptr_t FindPlayerPawn()
 {
     if (LooksLikePlayerPawn(g_playerPawn)) return g_playerPawn;
-    if (g_playerPawn) { g_playerPawn = 0; g_pawnNextTry = 0; }
+    if (g_playerPawn) { g_playerPawn = 0; g_pawnNextTry = 0; InterlockedIncrement(&g_pawnGeneration); }
 
     // ---- ⚠️ ASK THE CONTROLLER. The walk is the fallback, not the method. ----
     //
@@ -17789,6 +17904,7 @@ uintptr_t FindPlayerPawn()
 
             if (LooksLikePlayerPawn(p)) {
                 g_playerPawn = p;
+                InterlockedIncrement(&g_pawnGeneration);
                 g_pawnMissLogged = false;
                 if (g_pawnFromCtl != p) {
                     g_pawnFromCtl = p;
@@ -17857,6 +17973,7 @@ uintptr_t FindPlayerPawn()
         if (strncmp(nm, "Default__", 9) == 0) continue;   // the CDO is not a live pawn
 
         g_playerPawn = obj;
+        InterlockedIncrement(&g_pawnGeneration);
         g_pawnMissLogged = false;
         Log("[vm] pawn %p class \"%s\" - found by amortized WALK, %.1f ms total at slot %u"
             " of %u (Controller::Pawn should have got here first)",
@@ -18866,7 +18983,7 @@ static P13BlockReason P13Eligibility(uintptr_t pawn, const P13HandPoseSnapshot& 
     // are still not playing as in game"). In bCinematicMode scenes the move stays Walking, so
     // nothing else here stands the hands down, and their overrides - IK targets, the borrowed
     // Hips/Swing controls, wrists, detached shoulders - would bend the scene's own animation.
-    if (g_cutsceneFlat) return P13_CUTSCENE;
+    if (g_cutsceneFlat || g_cutsceneHoldHead) return P13_CUTSCENE;
     if (g_offWeapon < 0 || g_offWeaponAnimState < 0) return P13_WEAPON_LAYOUT;
 
     uint32_t weapon = 0;
@@ -20452,6 +20569,8 @@ static void BodyVisibilityApply(uintptr_t comp)
     // the pose intact for the length of a kick - the body shows for those ~0.6 s, as in the
     // flat game. MeleeAir 32 (jump kick), MeleeSlide 48, MeleeVault 53, MeleeWallrun 62,
     // MeleeCrouch 63. Punches (Melee 17) keep the hands-only body.
+    // Snatch 18 is deliberately NOT here: keeping the body for it (2026-12-05) showed Faith's whole
+    // body in every disarm and did not bring the tutorial gun back.
     {
         uint8_t ms = 0xFF;
         const bool kick = g_offMoveState >= 0 && SafeRead(g_probePawn + g_offMoveState, &ms, 1) &&
@@ -29336,6 +29455,7 @@ static void ResolveMoveProbeProps()
     // Whatever distinguishes them is a field on this class - a vault type, a height, a flag - so
     // dump what it declares rather than guessing a name a run at a time.
     DumpMoveClassProps("TdMove_VaultOver");
+    DumpMoveClassProps("TdMove_Cutscene");
     // ---- where the pipe and the bar actually keep their state ----
     //
     // ClimbState, ClimbSpeed and ClimbingPawn are all real names in the package and none of them

@@ -21,8 +21,10 @@ static int g_bhMesh3pOff = -1, g_bhMeleeDamageOff = -1;   // g_bhHealthOff: d3d9
 static int g_bhSpaceBasesOff = -1, g_bhLocalToWorldOff = -1;
 static int g_bhPhysAssetOff = -1, g_bhBodySetupOff = -1, g_bhBodyBoneOff = -1, g_bhBodyMatOff = -1, g_bhMatOverrideOff = -1;
 static uintptr_t g_bhDmgLeft = 0, g_bhDmgRight = 0, g_bhDmgMelee = 0, g_bhDmgThrow = 0;
+static uintptr_t g_bhDmgCrouch = 0;      // TdDmgType_MeleeCrouch: the game's crouched punch
 static uintptr_t g_bhPrepareFn = 0;       // TdBotPawn.PrepareForMeleeAttack(Class<DamageType>)
 static uintptr_t g_disarmFnTakeWeapon = 0, g_disarmFnOnDisarmed = 0;
+static uintptr_t g_tutEventFn = 0;   // TdTutorialPawn.OnTutorialEvent(int): what the Y press reports first
 static int g_disarmMovePawnOff = -1, g_disarmMoveWepOff = -1;
 static uint32_t g_disarmBotMeleeName = 0;     // 'botMelee': the identifier of the melee-attack immunity
 static bool g_disarmBotMeleeNameOk = false;
@@ -84,6 +86,7 @@ static void BodyHitMetadata()
     LookupDetachedPropsBatch(fields, (int)(sizeof(fields) / sizeof(fields[0])));
     g_disarmFnTakeWeapon = PkFindFunction("TakeDisarmedPawnsWeapon", "TdMOVE_Disarm");
     g_disarmFnOnDisarmed = PkFindFunction("OnDisarmed", "TdBotPawn");
+    g_tutEventFn = PkFindFunction("OnTutorialEvent", "TdTutorialPawn");
     g_bhPrepareFn = PkFindFunction("PrepareForMeleeAttack", "TdBotPawn");
     g_disarmBotMeleeNameOk = BhFindNameIndex("botMelee", &g_disarmBotMeleeName);
     Log("[disarm] metadata: DisarmedPawn=%d DisarmedWep=%d DisarmState=%d PawnCtl=%d CustomTimeDil=%d bAIGodMode=%d"
@@ -97,6 +100,7 @@ static void BodyHitMetadata()
     g_bhDmgLeft = FindClassByName("TdDmgType_MeleeLeft");
     g_bhDmgRight = FindClassByName("TdDmgType_MeleeRight");
     g_bhDmgMelee = FindClassByName("TdDmgType_Melee");
+    g_bhDmgCrouch = FindClassByName("TdDmgType_MeleeCrouch");
     // Thrown weapons use the jump-kick damage type (longer stagger/stun) when present, falling
     // back to barge/slide/melee.
     g_bhDmgThrow = FindClassByName("TdDmgType_MeleeAir");
@@ -452,6 +456,33 @@ static float BhMeleeDamage()
     return 50.0f;   // TdMove_MeleeBase default
 }
 
+// A punch thrown while Faith is crouched (Crouch 15, or the game's own MeleeCrouch 63) lands as
+// the game's crouched punch: TdMove_MeleeCrouch.TestHit delivers its own MeleeDamage (33.5 by
+// default) with TdDmgType_MeleeCrouch and 800 UU of momentum, and bots react to that damage type
+// with their crouch-hit stumble (and block/dodge it as such). Standing punches keep the
+// TdMove_Melee values.
+struct BhPunchKind { uintptr_t type; float damage; float momentum; bool crouch; };
+static BhPunchKind BhPunchFor(uintptr_t pawn, int hand)
+{
+    BhPunchKind k{ hand == 0 ? g_bhDmgLeft : g_bhDmgRight, 0.0f, 150.0f, false };
+    uint8_t move = 0xFF;
+    if (g_bhDmgCrouch && g_offMoveState >= 0 && SafeRead(pawn + g_offMoveState, &move, 1) && (move == 15 || move == 63)) {
+        char cls[48]{};
+        uintptr_t obj = 0;
+        float d = 0.0f;
+        k.type = g_bhDmgCrouch;
+        k.damage = 33.5f;   // TdMove_MeleeCrouch default
+        if (ReadMoveClassName(pawn, 63, cls, sizeof(cls), &obj) && obj && !_stricmp(cls, "TdMove_MeleeCrouch") &&
+            g_bhMeleeDamageOff >= 0 && SafeRead(obj + g_bhMeleeDamageOff, &d, 4) && std::isfinite(d) && d >= 1.0f && d <= 1000.0f)
+            k.damage = d;
+        k.momentum = 800.0f;
+        k.crouch = true;
+        return k;
+    }
+    k.damage = BhMeleeDamage();
+    return k;
+}
+
 static bool BhPrepareMelee(uintptr_t enemyPawn, uintptr_t damageType)
 {
     if (!g_bhPrepareFn || !enemyPawn || !damageType) return false;
@@ -724,7 +755,7 @@ static void BodyHitTick(uintptr_t pawn, uint32_t weapon)
                         if (slot < 0 || now - s_prep[slot].at >= 650.0) {
                             if (slot < 0) { slot = s_prepNext; s_prepNext = (s_prepNext + 1) & 3; }
                             s_prep[slot] = { en.pawn, now };
-                            BhPrepareMelee(en.pawn, h == 0 ? g_bhDmgLeft : g_bhDmgRight);
+                            BhPrepareMelee(en.pawn, BhPunchFor(pawn, h).type);
                             Log("[hit] %s fist telegraphed %s at %.0f cm (%.1f m/s into body) -> PrepareForMeleeAttack",
                                 h ? "RIGHT" : "LEFT", en.info->name, (double)(nearest / uuPerCm), (double)teleClosing);
                         }
@@ -796,13 +827,14 @@ static void BodyHitTick(uintptr_t pawn, uint32_t weapon)
             const BhEnemy& en = g_bhEnemies[bestEnemy];
             int after = en.health;
             const bool takedown = en.pawn == g_takedownPawn;
-            const float damage = takedown ? 0.0f : BhMeleeDamage();
+            const BhPunchKind kind = BhPunchFor(pawn, h);
+            const float damage = takedown ? 0.0f : kind.damage;
             const bool ok = takedown || BhDeliver(en, { best.point.x, best.point.y, best.point.z }, vel[h].world,
-                                                  h == 0 ? g_bhDmgLeft : g_bhDmgRight, damage, &after);
+                                                  kind.type, damage, &after, kind.momentum);
             if (ok) { g_bhLastHitPawn = en.pawn; g_bhLastHitFrame = g_frames; g_bhLastHitHand = h; ++g_bhHitSeq; }
             InterlockedExchange(&g_bhHapticRequest[h], 2);
-            Log("[hit] %s fist hit %s (%p) at %.1f m/s into the body (room speed %.1f), bone #%d, %.0f damage: %s, health %d -> %d",
-                h ? "RIGHT" : "LEFT", en.info->name, (void*)en.pawn, (double)closing, (double)vel[h].speed, best.bone,
+            Log("[hit] %s %sfist hit %s (%p) at %.1f m/s into the body (room speed %.1f), bone #%d, %.0f damage: %s, health %d -> %d",
+                h ? "RIGHT" : "LEFT", kind.crouch ? "crouched " : "", en.info->name, (void*)en.pawn, (double)closing, (double)vel[h].speed, best.bone,
                 (double)damage, takedown ? "takedown blow (no damage)" : ok ? "delivered" : "CALL FAILED", en.health, after);
         } else if (r == mevr::FistHit::TooSlow) {
             InterlockedExchange(&g_bhHapticRequest[h], 1);

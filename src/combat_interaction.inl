@@ -379,9 +379,13 @@ static void CombatAfterScript(uintptr_t object,uint32_t node,void* result)
         const bool rightUp = g_swingR.tracked && g_swingR.rel.y > -0.05f;
         const bool bothTracked = g_swingL.tracked && g_swingR.tracked;
         const bool raised = bothTracked ? (leftUp && rightUp) : (leftUp || rightUp);
+        uint32_t ret = 0;
+        const bool inReach = SafeU32((uintptr_t)result, &ret) && ret != 0;
+        // The game says a zipline is in reach: offer the grab hint either way (the hint
+        // tracker withdraws it again if the player gets on before reading it).
+        if (inReach) InterlockedExchange(&g_ziplineNearHint, 1);
         if (!raised) {
-            uint32_t ret = 0;
-            if (SafeU32((uintptr_t)result, &ret) && ret != 0) {
+            if (inReach) {
                 const uint32_t zero = 0;
                 WriteRigBytes((uintptr_t)result, &zero, 4);
                 static double s_lastLog = 0.0;
@@ -553,6 +557,27 @@ static void CombatTouchPickupTick(uintptr_t pawn)
 #include "combat_body_hits.inl"
 #include "disarm_choreo.inl"
 
+// The tutorial's "drop the gun" step waits for ETE_WeaponDropped (19), which the game reports only
+// from the Y handler (TdPlayerController.PressedSwitchWeapon: myPawn.OnTutorialEvent(19) first).
+// A physical drop goes straight to DropFrom, so the tutorial never heard it. On the tutorial pawn
+// only, report the same event after a hand drop. Elsewhere this does nothing.
+static void CombatTutorialWeaponDropped(uintptr_t pawn)
+{
+    if(!g_tutEventFn) return;
+    char cls[48]{};
+    if(!ReadClassName(pawn,cls,sizeof(cls)) || strcmp(cls,"TdTutorialPawn")) return;
+    static int paramOk=-1;
+    if(paramOk<0) {
+        const int off=BhParamOffset(g_tutEventFn,"TutorialEvent");
+        paramOk=off==0 ? 1:0;
+        if(!paramOk) Log("[tutorial] OnTutorialEvent parameter at +%d, not +0 - physical drops will not count",off);
+    }
+    if(!paramOk) return;
+    struct { int32_t ev; uint32_t pad[7]; } parms{ 19, {} };
+    const bool ok=CombatCall(pawn,g_tutEventFn,&parms);
+    Log("[tutorial] physical gun drop reported to the tutorial as a Y drop (ETE_WeaponDropped 19): %s",ok?"ok":"CALL FAILED");
+}
+
 static void CombatTryDrop(uintptr_t pawn,uintptr_t weapon)
 {
     bool canDrop=false,canThrow=false;
@@ -597,6 +622,7 @@ static void CombatTryDrop(uintptr_t pawn,uintptr_t weapon)
     Log("[combat-grab] %s-hand throw at (%.1f %.1f %.1f), velocity (%.1f %.1f %.1f) UU/s spin %.1f rad/s",
         CombatHoldingHand()==0 ? "LEFT":"RIGHT",joint.location.x,joint.location.y,joint.location.z,
         drop.velocity.x,drop.velocity.y,drop.velocity.z,VecLength(drop.angular));
+    CombatTutorialWeaponDropped(pawn);
     char inv[256];
     g_combatHiddenCount=CombatInventoryOthers(pawn,(uint32_t)weapon,g_combatHiddenGuns,8,inv,sizeof(inv));
     if(g_combatHiddenCount<0)g_combatHiddenCount=0;
@@ -664,6 +690,71 @@ static void CombatObserveWeapon(uintptr_t pawn,uint32_t weapon)
     if(g_combatPendingPickupHand>=0 && g_frames-g_combatPendingPickupFrame>=180) g_combatPendingPickupHand=-1;
 }
 
+// Tutorial disarm (TdMove_Disarm_Tutorial only). 2026-12-05/06 runs: in the tutorial's "drop the
+// gun" disarm the game's own TakeDisarmedPawnsWeapon creates the gun for Faith (a Colt1911, hidden
+// until equipped) but its StopMove then skips SetCurrentWeapon (DisarmState read DS_Miss by then),
+// so Faith ends the move empty-handed and the gun is never seen. Here, and only here, the game's
+// own hand-over is finished: that same gun is equipped and attached when the move ends. Disarms
+// where the tutorial creates no gun (its frontal ones) are left exactly as they are, and nothing
+// outside the tutorial move is touched. Also logs what the move holds ([tut-gun]).
+static void TutorialDisarmDiag(uintptr_t pawn,uint32_t weapon)
+{
+    static uint32_t lastWeapon=0,lastDisarmed=0; static int lastHidden[2]={-1,-1};
+    static double lastAt=0; static bool was=false;
+    static uint32_t created=0; static char createdCls[64]{};
+    uint8_t move=0xFF; char mcls[48]{}; uintptr_t moveObj=0;
+    const bool tut=g_offMoveState>=0 && SafeRead(pawn+g_offMoveState,&move,1) && move==18 &&
+        ReadMoveClassName(pawn,18,mcls,sizeof(mcls),&moveObj) && moveObj && !_stricmp(mcls,"TdMove_Disarm_Tutorial");
+    if(!tut) {
+        if(was) {
+            Log("[tut-gun] tutorial disarm over (move %u), pawn weapon %p",(unsigned)move,(void*)(uintptr_t)weapon);
+            char cls[64]{};
+            if(created && !weapon && DisarmCallsValid() && ReadClassName(created,cls,sizeof(cls)) && !strcmp(cls,createdCls)) {
+                bool equipped=false,attached=false;
+                const bool held=DisarmEquip(pawn,created,cls,1,&equipped,&attached);
+                Log("[tut-gun] the tutorial made %s %p for Faith but did not equip it - handing it over"
+                    " (SetCurrentWeapon %s, AttachWeaponToHand %s)%s",cls,(void*)(uintptr_t)created,
+                    equipped?"ok":"FAILED",attached?"ok":"FAILED",held?" - now in hand":" - retrying");
+                if(!held) {
+                    g_disarmEquip=DisarmEquipRetry{};
+                    g_disarmEquip.weapon=created;
+                    strncpy_s(g_disarmEquip.cls,cls,_TRUNCATE);
+                    g_disarmEquip.pawn=pawn;
+                    g_disarmEquip.world=DisarmWorldOf(pawn);
+                    g_disarmEquip.hand=1;
+                    g_disarmEquip.framesLeft=10;
+                }
+            } else if(created) {
+                Log("[tut-gun] tutorial gun %p not handed over: %s",(void*)(uintptr_t)created,
+                    weapon?"Faith already holds a weapon":"the gun object is gone or the calls are unavailable");
+            }
+        }
+        was=false; created=0; createdCls[0]=0;
+        return;
+    }
+    uint32_t disarmed=0;
+    if(g_disarmMoveWepOff>=0) SafeU32(moveObj+g_disarmMoveWepOff,&disarmed);
+    if(disarmed>=0x10000 && disarmed!=created) {
+        char cls[64]{};
+        if(ReadClassName(disarmed,cls,sizeof(cls)) && strstr(cls,"TdWeapon") && !strstr(cls,"Taser")) {
+            created=disarmed; strncpy_s(createdCls,cls,_TRUNCATE);
+        }
+    }
+    bool hid[2]={false,false}; int hv[2]={-1,-1};
+    if(weapon && CombatBoolField(weapon,CHidden,&hid[0])) hv[0]=hid[0]?1:0;
+    if(disarmed && CombatBoolField(disarmed,CHidden,&hid[1])) hv[1]=hid[1]?1:0;
+    const double now=NowMs();
+    if(was && weapon==lastWeapon && disarmed==lastDisarmed && hv[0]==lastHidden[0] && hv[1]==lastHidden[1] && now-lastAt<500.0) return;
+    char wc[48]="-",dc[48]="-";
+    if(weapon) ReadClassName(weapon,wc,sizeof(wc));
+    if(disarmed) ReadClassName(disarmed,dc,sizeof(dc));
+    uint8_t ds=0xFF; CombatReadField(moveObj,CDisarmState,&ds,1);
+    Log("[tut-gun] %s DisarmState %u | pawn Weapon %p %s bHidden %d tracked %d | DisarmedWeapon %p %s bHidden %d",
+        was?"in":"ENTER",(unsigned)ds,(void*)(uintptr_t)weapon,wc,hv[0],weapon?(int)GunIsTracked(weapon):0,
+        (void*)(uintptr_t)disarmed,dc,hv[1]);
+    was=true; lastWeapon=weapon; lastDisarmed=disarmed; lastHidden[0]=hv[0]; lastHidden[1]=hv[1]; lastAt=now;
+}
+
 static void CombatGameplayTick(uintptr_t pawn)
 {
     // Punches need only their own metadata (BhMetadataReady) and the event slot, which are ready
@@ -701,6 +792,7 @@ static void CombatGameplayTick(uintptr_t pawn)
     DisarmChoreoGameplayTick(pawn,weapon);
     if(!SafeU32(pawn+g_offWeapon,&weapon))return;
     CombatObserveWeapon(pawn,weapon);
+    TutorialDisarmDiag(pawn,weapon);
     GunTick(pawn,weapon);
     DualTick(pawn,weapon);
     CombatKeepEmptyGun(pawn,weapon);

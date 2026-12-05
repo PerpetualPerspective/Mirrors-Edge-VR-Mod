@@ -307,16 +307,16 @@ ClimbSmoothing = off
 ; SpeedVignette: off | low | medium | high (or 0..0.85). Darkens screen edges at high speed.
 ; FallVignette: off | on. Darkens screen edges during fast downward falls.
 ; SeatedMode: off | on. Suppresses physical head-drop crouching while seated (trigger still crouches).
-; StandingEyeHeightM: 0 (unset/auto-seed) or 0.80..2.30. Calibrated standing eye height in metres (STAGE).
+; StandingEyeHeightM: 0 (unset - prompts height calibration before game) or 0.80..2.30. Calibrated standing eye height in metres (STAGE).
 ; FloorHeightAlign: on | off. Applies bounded 1:1 STAGE floor eye offset in Standing mode.
 ; StandingHeightTrimMm: -250..200. Manual vertical fine-tune in Standing mode (mm, 10 mm menu steps).
 ; SeatedHeightOffsetMm: -350..250. Independent manual vertical offset in Seated mode (mm, 10 mm menu steps).
-; CrouchDropFraction: 0 (fixed 0.25 m) or 0.10..0.25. Fraction of standing height to crouch/slide (clamped 0.16..0.35 m).
+; CrouchDropFraction: 0 (fixed 0.25 m) or 0.10..0.25. Fraction of standing height to crouch/slide (clamped 0.16..0.45 m).
 ; MoveHeading: head | controller. Head moves where you look; controller follows your locomotion hand
 ;   (with automatic fallback to head heading if tracking drops or the hand points near vertical).
 ; Southpaw: off | on. Swaps left and right thumbsticks on Quest controllers.
 ; GestureHints: on | off. Contextual one-time gesture hints that retire on first success.
-; HintsRetired: bitmask (0..63) of retired gesture hints; 0 shows all hints once.
+; HintsRetired: bitmask (0..511) of retired gesture hints; 0 shows all hints once.
 SpeedVignette = off
 FallVignette = off
 SeatedMode = off
@@ -324,7 +324,7 @@ StandingEyeHeightM = 0
 FloorHeightAlign = on
 StandingHeightTrimMm = 0
 SeatedHeightOffsetMm = 0
-CrouchDropFraction = 0.15
+CrouchDropFraction = 0.20
 MoveHeading = head
 Southpaw = off
 GestureHints = on

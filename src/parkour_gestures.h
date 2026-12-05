@@ -29,6 +29,35 @@ inline bool MoveIsAirborne(int s) {
 }
 inline bool MoveIsLanding(int s)  { return s == MoveLanding || s == MoveSoftLanding || s == MoveSkillRoll; }
 inline bool MoveIsWallRun(int s)  { return s == MoveWallRunRight || s == MoveWallRunLeft || s == MoveWallRun; }
+// Animated parkour transitions entered from a sprint where the player shouldn't have to pump
+// their arms while the animation plays: hold SwingCoast with zero decay until back on foot.
+inline bool MoveIsParkourAnimation(int s) {
+    switch (s) {
+        case MoveWallRunRight: // 4
+        case MoveWallRunLeft:  // 5
+        case MoveWallClimbing: // 6
+        case 7:  // SpringBoard
+        case 8:  // SpeedVault
+        case 9:  // VaultOver
+        case 10: // GrabPullUp
+        case 19: // Barge
+        case 27: // IntoZipLine
+        case MoveZipLine:      // 28
+        case 37: // StepUp
+        case 38: // RumpSlide
+        case MoveWallRun:      // 40
+        case 53: // MeleeVault
+        case 61: // Coil
+        case 73: // SwingJump
+        case 85: // AirBarge
+            return true;
+        default:
+            return false;
+    }
+}
+inline bool MovePreservesMomentum(int s) {
+    return MoveIsAirborne(s) || MoveIsLanding(s) || s == MoveSlide || MoveIsParkourAnimation(s);
+}
 // A thrust in these states is held in the jump buffer instead of being pressed at once.
 inline bool MoveBuffersJump(int s) { return MoveIsAirborne(s) || s == MoveLanding; }
 // Leaving one of these straight into Falling, without a jump of ours, opens the coyote window.
@@ -424,7 +453,7 @@ struct SlideRateGate {
 inline float SlideDropThreshold(float metres, float fraction, float standingHeight) {
     if (fraction > 0.0f && std::isfinite(standingHeight) && standingHeight > 0.5f) {
         const float raw = fraction * standingHeight;
-        return (raw < 0.16f) ? 0.16f : (raw > 0.35f) ? 0.35f : raw;
+        return (raw < 0.16f) ? 0.16f : (raw > 0.45f) ? 0.45f : raw;
     }
     return metres;
 }

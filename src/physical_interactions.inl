@@ -480,7 +480,7 @@ static void PhysMoveFlagsTick(uintptr_t pawn)
         };
         clearBit(av, st == mevr::phys::move::Crouch, avList, sizeof(avList), &avN);
         clearBit(aw, true, awList, sizeof(awList), &awN);
-        clearBit(cl, !g_cutsceneFlat, clList, sizeof(clList), &clN);
+        clearBit(cl, !g_cutsceneFlat && st != 93, clList, sizeof(clList), &clN);
     }
     if (fresh || avN || awN)
         Log("*** [moves] %s: bAvoidLedges off on %d (%s) - a crouched body can step out of a vent;"
@@ -980,6 +980,81 @@ static void PhysValveEnd(const char* why, int moveState)
     g_physInteractHandsOurs = false;
 }
 
+// A hand-turned (free mode) valve the player let go of part-way. The game never leaves a valve
+// half-turned, so once its latent Kismet event is running it refuses a second Use on it: ending
+// the session there left the wheel stuck (2026-12-06: free-grip caught the top of the wheel,
+// the body left Walking, "player stepped away" at rev 2 of 3, and every later grab was refused).
+// Instead the session is parked with its Kismet event kept alive, and closing a hand on that
+// wheel again picks it up where it stopped, without asking the game.
+static PhysValveSession g_physValveParked;
+static LONG g_physValveParkedGen = -1;   // g_pawnGeneration when parked: a new level frees the event
+
+static void PhysValvePark(const char* why, int moveState)
+{
+    PhysValveSession& v = g_physValveS;
+    if (!v.active) return;
+    if (!v.freeMode) { PhysValveEnd(why, moveState); return; }
+    v.holding[0] = v.holding[1] = false;
+    v.wrongWaySaid = false; v.wrongWayDeg = 0.0f;
+    g_physValveParked = v;
+    g_physValveParkedGen = InterlockedCompareExchange(&g_pawnGeneration, 0, 0);
+    Log("*** [phys-valve] parked (%s): move %d, rev %d of %d, %.0f deg into this rev - grab the wheel again to carry on",
+        why, moveState, v.curRev, v.nRevs, v.revDeg);
+    v = PhysValveSession{};
+    g_physInteractHandsOurs = false;
+}
+
+static void PhysValveDropParked(const char* why, bool objectsLive = true)
+{
+    PhysValveSession& v = g_physValveParked;
+    if (!v.active) return;
+    // After a level change the Kismet event may be freed (and its memory reused): no write then.
+    if (objectsLive && v.eventObj) PhysValveSetEventInteract(v.eventObj, false);
+    Log("*** [phys-valve] parked valve dropped (%s) at rev %d of %d", why, v.curRev, v.nRevs);
+    v = PhysValveSession{};
+}
+
+// Where a world point is relative to the nearest valve wheel within 200 UU: along the wheel's
+// axis (out of the wall, + towards the player), and across its face (right, up), plus the wheel's
+// rim radius and half thickness from its mesh bounds. False when no valve is that close.
+struct PhysValveRel { float axial, right, up, radial, rimR, halfThick; mevr::phys::HV3 centre; };
+static bool PhysValveRelOf(const float pt[3], PhysValveRel* out)
+{
+    using namespace mevr::phys;
+    const HV3 q = { pt[0], pt[1], pt[2] };
+    float best = 200.0f * 200.0f;
+    bool found = false;
+    for (int i = 0; i < g_physTrigCount; ++i) {
+        TriggerFrame f; int type = 0;
+        if (!PhysTriggerPose(g_physTrig[i], &f, &type) || type != 1) continue;
+        const HV3 d0 = hsub(q, f.centre);
+        if (hdot(d0, d0) > best) continue;
+        TriggerFrame vf = f; float rimR = kPhysValveRadius, halfThick = 6.0f;
+        const uintptr_t va = PhysNearestValveActor(f.centre);
+        if (va) PhysValveMeshVolume(va, f, &vf, &rimR, &halfThick);
+        const HV3 d = hsub(q, vf.centre);
+        best = hdot(d0, d0);
+        out->axial = hdot(d, vf.out); out->right = hdot(d, vf.right); out->up = hdot(d, vf.up);
+        out->radial = sqrtf(out->right * out->right + out->up * out->up);
+        out->rimR = rimR; out->halfThick = halfThick; out->centre = vf.centre;
+        found = true;
+    }
+    return found;
+}
+
+// Is a world point in the space a valve wheel occupies - the wheel, its hub and stem back to the
+// wall, and a margin around it? Free grip must not take any of that for a ledge: 2026-12-06,
+// "there was a point right above it i could grab and lift myself off of" / "an invisible area
+// under the visible red valve" - the catch was 20 UU from where the hand turned the wheel.
+static bool PhysPointOnValveWheel(const float pt[3], float margin)
+{
+    PhysValveRel r;
+    if (!PhysValveRelOf(pt, &r)) return false;
+    return r.radial <= r.rimR + margin &&
+           r.axial >= -(r.halfThick + margin + 30.0f) &&   // behind the wheel: hub, stem, wall plate
+           r.axial <= r.halfThick + margin;
+}
+
 static void PhysButtonFinish(uintptr_t pawn, uintptr_t move, const PhysPending& p)
 {
     char nm[64];
@@ -1221,7 +1296,7 @@ static void PhysValveFreeTick(uintptr_t pawn, int moveState, const float pawnLoc
     const float pdx = v.frame.centre.x - pawnLoc[0], pdy = v.frame.centre.y - pawnLoc[1], pdz = v.frame.centre.z - pawnLoc[2];
     if (pdx * pdx + pdy * pdy > 160.0f * 160.0f || std::fabs(pdz) > 150.0f ||
         (moveState != move::Walking && moveState != move::Falling && moveState != 15)) {
-        PhysValveEnd("player stepped away", moveState);
+        PhysValvePark("player stepped away", moveState);
         return;
     }
 
@@ -1325,14 +1400,17 @@ static void PhysInteractTick(uintptr_t pawn, int moveState)
             PhysValveSetRate(g_physValveS.valveNode, 1.0f);
             PhysValveEnd("switched off", moveState);
         }
+        PhysValveDropParked("switched off");
         g_physInteractHandsOurs = false;
         g_physTrigCount = 0;
         return;
     }
 
-    // The trigger list: per level (pawn) and refreshed every 30 s for streamed sections.
+    // The trigger list: per level (pawn / generation) and refreshed every 30 s for streamed sections.
     static uintptr_t s_scannedPawn = 0;
+    static LONG s_scannedGen = -1;
     static double s_scanAt = -1e9;
+    const LONG pawnGen = InterlockedCompareExchange(&g_pawnGeneration, 0, 0);
     if (g_physTrigScan == 2) {
         g_physTrigCount = (int)(std::min)((LONG)kPhysMaxTriggers, (LONG)g_physScanTrigCount);
         memcpy(g_physTrig, g_physScanTrig, sizeof(uintptr_t) * g_physTrigCount);
@@ -1340,9 +1418,10 @@ static void PhysInteractTick(uintptr_t pawn, int moveState)
         memcpy(g_physValve, g_physScanValve, sizeof(g_physValve[0]) * g_physValveCount);
         InterlockedExchange(&g_physTrigScan, 0);
     }
-    if (g_physTrigScan == 0 && (pawn != s_scannedPawn || now - s_scanAt > 30.0) &&
+    if (g_physTrigScan == 0 && (pawn != s_scannedPawn || pawnGen != s_scannedGen || now - s_scanAt > 30.0) &&
         InterlockedCompareExchange(&g_physTrigScan, 1, 0) == 0) {
         s_scannedPawn = pawn;
+        s_scannedGen = pawnGen;
         s_scanAt = now;
         HANDLE th = CreateThread(nullptr, 0, PhysTriggerScanThread, nullptr, 0, nullptr);
         if (th) CloseHandle(th); else InterlockedExchange(&g_physTrigScan, 0);
@@ -1439,6 +1518,9 @@ static void PhysInteractTick(uintptr_t pawn, int moveState)
             g_physPend.kind = 0;
         }
     }
+
+    if (g_physValveParked.active && (g_physValveParked.pawn != pawn || pawnGen != g_physValveParkedGen))
+        PhysValveDropParked("new pawn or level", false);
 
     // ---- a valve being turned ----
     if (g_physValveS.active) {
@@ -1546,6 +1628,29 @@ static void PhysInteractTick(uintptr_t pawn, int moveState)
         }
         // Valves: closing a hand on the wheel grabs it.
         const bool grabbing = onWheelNow[h] && hands[h].grip > 0.6f;
+        if (grabbing && !s_onWheel[h] && g_physValveParked.active && wheelTrig[h] == g_physValveParked.trig &&
+            (moveState == move::Walking || moveState == 15)) {
+            uint32_t weapon = 0;
+            if (!(g_offWeapon >= 0 && SafeU32(pawn + g_offWeapon, &weapon) && weapon >= 0x10000)) {
+                PhysValveSession& v = g_physValveS;
+                v = g_physValveParked;
+                g_physValveParked = PhysValveSession{};
+                v.lastHeld = now;
+                const WheelHand wh = wheelHand(hands[h].palm, v.frame);
+                if (wh.valid) {
+                    v.holding[h] = true;
+                    v.grabOffsetDeg[h] = wrapDeg(wh.angleDeg - v.wheelAngleDeg);
+                    v.grabRadius[h] = v.rimRadius;
+                    v.grabAxial[h] = 3.0f;
+                    PhysValveUpdatePinned(v, h);
+                }
+                HapticSend(h, 0.45f * g_hapticStrength, 0.04f);
+                Log("*** [phys-valve] %s hand took the parked wheel back: rev %d of %d, %.0f deg into this rev",
+                    h ? "right" : "left", v.curRev, v.nRevs, v.revDeg);
+                s_onWheel[h] = grabbing;
+                continue;
+            }
+        }
         if (grabbing && !s_onWheel[h] && !g_physPend.kind && moveState == move::Walking) {
             char nm[64];
             uint32_t weapon = 0;

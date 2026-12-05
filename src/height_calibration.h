@@ -15,7 +15,7 @@ namespace mevr {
 
 namespace height {
 
-constexpr float kNominalFaithEyeM             = 1.65f;
+constexpr float kNominalFaithEyeM             = 1.55f; // measured Faith standing eye height: ~154.8 UU at 100 UU/m
 constexpr float kStageSanityMinM              = 0.50f;
 constexpr float kStageSanityMaxM              = 2.75f;
 constexpr float kCommitEyeMinM                = 0.80f;
@@ -26,7 +26,7 @@ constexpr float kLocalOriginAboveFloorMinM    = -0.50f;
 constexpr float kLocalOriginAboveFloorMaxM    = 3.00f;
 
 constexpr float kFloorAlignMinM               = -0.25f;
-constexpr float kFloorAlignMaxM               = 0.20f;
+constexpr float kFloorAlignMaxM               = 0.30f; // allows 1:1 up to 1.85 m eye height (same ceiling as before)
 constexpr float kFullBodyFloorAlignMinM       = -0.08f;
 constexpr float kFullBodyFloorAlignMaxM       = 0.08f;
 
@@ -36,11 +36,11 @@ constexpr int   kSeatedOffsetMinMm            = -350;
 constexpr int   kSeatedOffsetMaxMm            = 250;
 constexpr int   kTrimStepMm                   = 10;
 
-constexpr float kCrouchDropFractionDefault    = 0.12f;
+constexpr float kCrouchDropFractionDefault    = 0.20f;
 constexpr float kCrouchDropFractionMin        = 0.08f;
 constexpr float kCrouchDropFractionMax        = 0.25f;
 constexpr float kCrouchDropMinM               = 0.12f;
-constexpr float kCrouchDropMaxM               = 0.35f;
+constexpr float kCrouchDropMaxM               = 0.45f;
 constexpr float kCrouchHystRatio              = 0.32f;
 constexpr float kCrouchHystMinM               = 0.06f;
 constexpr float kCrouchHystMaxM               = 0.10f;
@@ -156,12 +156,21 @@ struct FloorOracleCache {
     float   floorYInLocal       = 0.0f;
     bool    pendingInvalidate   = false;
     int64_t pendingChangeTimeNs = 0;
+    bool    refreshRequested    = false;
 
     void invalidate()
     {
         valid = false;
         pendingInvalidate = false;
         pendingChangeTimeNs = 0;
+        refreshRequested = false;
+    }
+
+    // Request a fresh xrLocateSpace(STAGE, LOCAL) query on the next frame without dropping
+    // the currently valid floor elevation for a frame (avoids a 1-frame camera height snap).
+    void requestRefresh()
+    {
+        refreshRequested = true;
     }
 
     void scheduleSpaceChange(int64_t changeTimeNs)
@@ -184,6 +193,11 @@ struct FloorOracleCache {
             valid = false;
             pendingInvalidate = false;
             pendingChangeTimeNs = 0;
+            refreshRequested = false;
+        }
+        if (refreshRequested) {
+            refreshRequested = false;
+            return true;
         }
         return !valid;
     }
@@ -778,6 +792,144 @@ struct HeightCaptureMachine {
         r.phase = phase;
         r.statusText = "HOLD STILL...";
         return r;
+    }
+};
+
+// Pre-game first-launch height calibration gate: shown in the void before the game's
+// main menu when StandingEyeHeightM is unset (0) and SeatedMode is off.
+inline bool shouldShowPreGameCalibration(const HeightConfig& cfg)
+{
+    return !cfg.seatedMode && !height::isValidCommitEyeHeight(cfg.standingEyeHeightM);
+}
+
+enum class PreGameAction : int {
+    None = 0,
+    CalibratedStage = 1,
+    CalibratedLocal = 2,
+    SwitchToSeated = 3,
+    Skipped = 4
+};
+
+struct PreGameTickResult {
+    PreGameAction action           = PreGameAction::None;
+    CaptureHaptic haptic           = CaptureHaptic::None;
+    float         holdProgress     = 0.0f;
+    float         committedHeightM = 0.0f;
+    float         committedLocalY  = 0.0f;
+    const char*   statusText       = "";
+};
+
+struct PreGameHeightGate {
+    bool                 evaluated    = false;
+    bool                 active       = false;
+    bool                 dismissed    = false;
+    bool                 seatedArmed  = false;
+    bool                 skipArmed    = false;
+    HeightCaptureMachine capture{};
+    const char*          statusText   = "";
+    float                holdProgress = 0.0f;
+
+    void reset()
+    {
+        evaluated = false;
+        active = false;
+        dismissed = false;
+        seatedArmed = false;
+        skipArmed = false;
+        capture.reset();
+        statusText = "";
+        holdProgress = 0.0f;
+    }
+
+    // Evaluates once at session start (after mevr.ini is loaded). Returns true if active.
+    bool evaluateStartup(const HeightConfig& cfg)
+    {
+        if (evaluated) return active;
+        evaluated = true;
+        if (!shouldShowPreGameCalibration(cfg)) {
+            active = false;
+            dismissed = true;
+            return false;
+        }
+        const CaptureResult r = capture.begin(cfg, false, true);
+        if (r.phase == CapturePhase::PromptPose) {
+            active = true;
+            dismissed = false;
+            seatedArmed = false;
+            skipArmed = false;
+            holdProgress = 0.0f;
+            statusText = r.statusText;
+        } else {
+            active = false;
+            dismissed = true;
+        }
+        return active;
+    }
+
+    PreGameTickResult tick(const HeightSample& sample,
+                           bool focused,
+                           bool holdActive,
+                           bool seatedPressed,
+                           bool skipPressed,
+                           float dtSec,
+                           HeightConfig* ioCfg)
+    {
+        PreGameTickResult out;
+        if (!active) return out;
+
+        if (!focused) {
+            seatedArmed = false;
+            skipArmed = false;
+            const CaptureResult r = capture.tick(sample, false, false, dtSec, ioCfg);
+            holdProgress = r.holdProgress;
+            statusText = "PUT ON HEADSET TO CALIBRATE HEIGHT";
+            out.holdProgress = holdProgress;
+            out.statusText = statusText;
+            return out;
+        }
+
+        if (seatedArmed && seatedPressed) {
+            capture.reset();
+            active = false;
+            dismissed = true;
+            holdProgress = 0.0f;
+            out.action = PreGameAction::SwitchToSeated;
+            out.statusText = "SEATED MODE ENABLED";
+            statusText = out.statusText;
+            return out;
+        }
+        if (skipArmed && skipPressed) {
+            capture.reset();
+            active = false;
+            dismissed = true;
+            holdProgress = 0.0f;
+            out.action = PreGameAction::Skipped;
+            out.statusText = "CALIBRATION SKIPPED FOR THIS SESSION";
+            statusText = out.statusText;
+            return out;
+        }
+        if (!seatedPressed) seatedArmed = true;
+        if (!skipPressed)   skipArmed = true;
+
+        const CaptureResult r = capture.tick(sample, holdActive, false, dtSec, ioCfg);
+        holdProgress = r.holdProgress;
+        if (r.statusText && r.statusText[0]) statusText = r.statusText;
+        out.haptic = r.haptic;
+        out.holdProgress = holdProgress;
+        out.statusText = statusText;
+
+        if (r.phase == CapturePhase::Committed) {
+            active = false;
+            dismissed = true;
+            if (r.stageCommitted) {
+                out.action = PreGameAction::CalibratedStage;
+                out.committedHeightM = r.committedHeightM;
+            } else if (r.localBaselineCommitted) {
+                out.action = PreGameAction::CalibratedLocal;
+                out.committedLocalY = r.committedLocalY;
+            }
+        }
+        return out;
     }
 };
 
