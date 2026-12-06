@@ -283,6 +283,11 @@ Keyboard shortcuts:
 
 KNOWN LIMITATIONS
 
+- Lights popping in the headset view: some lights flicker or pop in and out
+  as you look around. A fix is in progress.
+- No sound when the game starts: click out of the game window (Alt+Tab to the
+  desktop) and then back into it; sound returns once the game regains focus.
+
 Motion interactions are experimental, and many animations take back control of
 the arms. Stereo UI/effect fixes cover observed rendering paths; other scenes
 may still need work. Glass reflections use one shared reflection image for both

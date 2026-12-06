@@ -8,6 +8,47 @@ A full 6-DOF OpenXR VR mod for **Mirror's Edge (2008 / PC)** with physical hand-
 
 ---
 
+## Getting Started
+
+### What you need
+- A legitimate PC copy of **Mirror's Edge** (Steam, EA or GOG).
+- A VR headset running **SteamVR**. Tested on Quest over **Steam Link**; Virtual Desktop, Meta Link / AirLink and other OpenXR runtimes are untested.
+- The **Microsoft Visual C++ Redistributable (x86)**: [vc_redist.x86.exe](https://aka.ms/vs/17/release/vc_redist.x86.exe). Most PCs already have it.
+
+### Install (one-click)
+1. Download the release ZIP and **extract it** (don't run the installer from inside the ZIP).
+2. Double-click **`Install Mirrors Edge VR.bat`**.
+3. Confirm your auto-detected Mirror's Edge `Binaries` folder (or pick it manually).
+4. Connect your headset with **Steam Link**, start **SteamVR**, then launch Mirror's Edge normally.
+
+To restore the vanilla game, double-click **`Uninstall Mirrors Edge VR.bat`**.
+
+### Manual install
+Copy `d3d9.dll` and `openxr_loader.dll` from the ZIP's `files` folder (and optionally `mevr.ini.example`) into your Mirror's Edge `Binaries` folder, next to `MirrorsEdge.exe`, e.g.:
+```text
+<SteamLibrary>\steamapps\common\Mirrors Edge\Binaries\
+```
+
+---
+
+## Controls (Quest / Touch)
+- **Move Arms / Jog in Place:** Sprint (left stick walks/steers; disable `StickWalkOnly` in VR Settings for stick-only sprint)
+- **Hold Arms Up:** Catch overhead ziplines (drop hands or crouch to release)
+- **Physical Crouch:** Slide (running), **Coil** (mid-air), **Roll** (before landing)
+- **Grips:** Grab ledges, pipes, bars, valves, guns, and fore-end two-hand hold (release to throw gun)
+- **Triggers:** Shoot (both hands independently when dual-wielding), click in theatre menus
+- **Hold Left Thumbstick:** Pause game (SteamVR reserves the Touch Menu button)
+- **Hold Y (1s):** Open / close the in-headset **VR Settings** menu
+
+---
+
+## Known Issues
+
+- **Lights popping in the headset view:** some lights flicker or pop in and out as you look around. A fix is in progress.
+- **No sound when the game starts:** if the game is silent after launching, click out of the game window (Alt+Tab to the desktop) and then back into it. Sound comes back once the game regains focus.
+
+---
+
 ## Features
 
 ### Full 6-DOF VR & Physical Locomotion
@@ -39,35 +80,6 @@ A full 6-DOF OpenXR VR mod for **Mirror's Edge (2008 / PC)** with physical hand-
 ### Theatre Mode, Laser Menus & Comfort
 - **World-Locked Theatre Screen + VR Laser Pointer:** Main menu, Pause menu, loading screens, and cutscenes automatically switch to a world-locked flat screen with VR controller laser pointing (plus stick/button fallback).
 - **In-Headset VR Settings Menu:** Tune movement, gun handling, comfort locks (pitch/roll/yaw), vignettes, hands-only/forearms/full-body visibility, and standing/seated height calibration.
-
----
-
-## Installation
-
-### One-Click Installer (Recommended)
-1. Extract the release ZIP anywhere.
-2. Double-click **`Install Mirrors Edge VR.bat`**.
-3. Confirm your auto-detected Mirror's Edge `Binaries` folder (or pick it manually).
-4. Start **Steam Link / SteamVR** and launch Mirror's Edge normally.
-
-To restore the vanilla game, double-click **`Uninstall Mirrors Edge VR.bat`**.
-
-### Manual Install
-Copy `d3d9.dll` (and optionally `mevr.ini.example`) into your Mirror's Edge `Binaries` folder (next to `MirrorsEdge.exe`), e.g.:
-```text
-<SteamLibrary>\steamapps\common\Mirrors Edge\Binaries\
-```
-
----
-
-## Quick Controls (Quest / Touch)
-- **Move Arms / Jog in Place:** Sprint (left stick walks/steers; disable `StickWalkOnly` in VR Settings for stick-only sprint)
-- **Hold Arms Up:** Catch overhead ziplines (drop hands or crouch to release)
-- **Physical Crouch:** Slide (running), **Coil** (mid-air), **Roll** (before landing)
-- **Grips:** Grab ledges, pipes, bars, valves, guns, and fore-end two-hand hold (release to throw gun)
-- **Triggers:** Shoot (both hands independently when dual-wielding), click in theatre menus
-- **Hold Left Thumbstick:** Pause game (SteamVR reserves the Touch Menu button)
-- **Hold Y (1s):** Open / close the in-headset **VR Settings** menu
 
 ---
 
