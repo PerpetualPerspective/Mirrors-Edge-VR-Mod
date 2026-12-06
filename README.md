@@ -37,6 +37,7 @@ Copy `d3d9.dll` and `openxr_loader.dll` from the ZIP's `files` folder (and optio
 - **Physical Crouch:** Slide (running), **Coil** (mid-air), **Roll** (before landing)
 - **Grips:** Grab ledges, pipes, bars, valves, guns, and fore-end two-hand hold (release to throw gun)
 - **Triggers:** Shoot (both hands independently when dual-wielding), click in theatre menus
+- **Kick (not physical):** kicking with your real legs does nothing. Press the **right trigger while jumping** for the game's jump kick (it also kicks while sliding)
 - **Hold Left Thumbstick:** Pause game (SteamVR reserves the Touch Menu button)
 - **Hold Y (1s):** Open / close the in-headset **VR Settings** menu
 

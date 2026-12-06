@@ -128,6 +128,9 @@ Motion features:
            their body at 2 m/s or more (PunchSpeed); pull back before the
            next punch. Any free hand, also while the other holds a gun.
            Crouched, it lands as the game's own crouched punch.
+  Kick:    Not physical - kicking with your real legs does nothing.
+           Press the right trigger while jumping for the game's jump
+           kick (it also kicks while sliding).
   Throw at enemies: a thrown gun that strikes an enemy at 3.5 m/s or
            more (ThrowHitSpeed) hits them once.
   Two-hand aim: Squeeze the free grip on the gun's fore-end to steer the
