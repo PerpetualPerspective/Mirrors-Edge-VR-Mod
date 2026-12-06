@@ -149,7 +149,7 @@ if ($Uninstall) {
 
 # Install
 if (-not (Test-Path $dllSrc) -or -not (Test-Path $xrSrc)) {
-    Show-Err "Installer files are missing (`files\d3d9.dll` or `files\openxr_loader.dll` not found). Make sure you extracted the entire ZIP before running the installer."
+    Show-Err "Installer files are missing ('files\d3d9.dll' or 'files\openxr_loader.dll' not found). Make sure you extracted the entire ZIP before running the installer."
     exit 1
 }
 
@@ -162,9 +162,9 @@ try {
     $keptNote = if (Test-Path $dstIni) { "`nYour existing mevr.ini settings were preserved." } else { "" }
     Show-Info ("Mirror's Edge VR installed successfully!`n`nInstalled to:`n$binDir$keptNote`n`n" +
                "How to play:`n" +
-               "1. Connect your headset (Virtual Desktop, Steam Link, or Link/AirLink) and start SteamVR / OpenXR.`n" +
-               "2. Launch Mirror's Edge normally from Steam / EA / GOG.`n" +
-               "3. Hold Y (1 second) anytime in-headset to open the VR Settings menu.") "Install Complete"
+               "1. Connect your headset with Steam Link and start SteamVR.`n" +
+               "   (Virtual Desktop, Link/AirLink and other OpenXR runtimes are untested.)`n" +
+               "2. Launch Mirror's Edge normally from Steam / EA / GOG.") "Install Complete"
     exit 0
 } catch {
     Show-Err "Install failed:`n$($_.Exception.Message)`n`nMake sure Mirror's Edge is closed and you have permission to write to:`n$binDir"
