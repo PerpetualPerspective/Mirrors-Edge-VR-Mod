@@ -9,6 +9,7 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $filesDir  = Join-Path $scriptDir 'files'
 $dllSrc    = Join-Path $filesDir 'd3d9.dll'
 $iniSrc    = Join-Path $filesDir 'mevr.ini.example'
+$xrSrc     = Join-Path $filesDir 'openxr_loader.dll'   # d3d9.dll imports it: no loader, no mod
 
 function Show-Info([string]$msg, [string]$title = "Mirror's Edge VR") {
     [System.Windows.Forms.MessageBox]::Show($msg, $title, [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
@@ -120,11 +121,13 @@ if (-not $binDir) {
 $dstDll = Join-Path $binDir 'd3d9.dll'
 $dstEx  = Join-Path $binDir 'mevr.ini.example'
 $dstIni = Join-Path $binDir 'mevr.ini'
+$dstXr  = Join-Path $binDir 'openxr_loader.dll'
 
 if ($Uninstall) {
     try {
         if (Test-Path $dstDll) { Remove-Item -Force $dstDll }
         if (Test-Path $dstEx)  { Remove-Item -Force $dstEx }
+        if (Test-Path $dstXr)  { Remove-Item -Force $dstXr }
         if (Test-Path $dstIni) {
             $delIni = [System.Windows.Forms.MessageBox]::Show(
                 "Also remove your saved VR settings (mevr.ini)?`n`nClick No to keep your settings for future updates.",
@@ -145,12 +148,13 @@ if ($Uninstall) {
 }
 
 # Install
-if (-not (Test-Path $dllSrc)) {
-    Show-Err "Installer files are missing (`files\d3d9.dll` not found). Make sure you extracted the entire ZIP before running the installer."
+if (-not (Test-Path $dllSrc) -or -not (Test-Path $xrSrc)) {
+    Show-Err "Installer files are missing (`files\d3d9.dll` or `files\openxr_loader.dll` not found). Make sure you extracted the entire ZIP before running the installer."
     exit 1
 }
 
 try {
+    Copy-Item -Force $xrSrc $dstXr
     Copy-Item -Force $dllSrc $dstDll
     if (Test-Path $iniSrc) {
         Copy-Item -Force $iniSrc $dstEx

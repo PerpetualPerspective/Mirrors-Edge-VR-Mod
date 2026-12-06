@@ -14,6 +14,15 @@ $zipPath = Join-Path $relDir "MirrorsEdgeVR-$Version.zip"
 if (-not (Test-Path $dllPath)) { throw "Built DLL not found at $dllPath - run src\build.ps1 first." }
 if (-not (Test-Path $iniPath)) { throw "mevr.ini.example not found at $iniPath" }
 
+# d3d9.dll imports openxr_loader.dll, so the zip must carry it. Same source build.ps1 links
+# against: $env:MEVR_OPENXR_SDK, else $OpenXrSdk from src\paths.local.ps1.
+$OpenXrSdk = $env:MEVR_OPENXR_SDK
+$localPaths = Join-Path $root 'src\paths.local.ps1'
+if (-not $OpenXrSdk -and (Test-Path $localPaths)) { . $localPaths }
+if (-not $OpenXrSdk) { throw "OpenXR SDK path not set: set MEVR_OPENXR_SDK or `$OpenXrSdk in src\paths.local.ps1." }
+$xrPath = Join-Path $OpenXrSdk 'native\Win32\release\bin\openxr_loader.dll'
+if (-not (Test-Path $xrPath)) { throw "openxr_loader.dll not found at $xrPath" }
+
 if (Test-Path $stage)   { Remove-Item -Recurse -Force $stage }
 if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
 
@@ -22,6 +31,7 @@ New-Item -ItemType Directory -Force -Path $filesStage | Out-Null
 
 # Binaries only (never include .pdb or source code)
 Copy-Item -Force $dllPath (Join-Path $filesStage 'd3d9.dll')
+Copy-Item -Force $xrPath  (Join-Path $filesStage 'openxr_loader.dll')
 Copy-Item -Force $iniPath (Join-Path $filesStage 'mevr.ini.example')
 
 # One-click installer, uninstaller, docs & third-party notices
@@ -52,4 +62,5 @@ $zipSize = [math]::Round((Get-Item $zipPath).Length / 1KB, 1)
 Write-Host ""
 Write-Host "Packaged: $zipPath ($zipSize KB)"
 Write-Host "d3d9.dll SHA-256: $dllHash"
+Write-Host "openxr_loader.dll SHA-256: $((Get-FileHash -Algorithm SHA256 $xrPath).Hash)"
 Write-Host "ZIP      SHA-256: $zipHash"
