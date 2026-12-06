@@ -5,9 +5,11 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 ----------------------------------------------------------------------------
 
-This product includes code from mirrors-edge-vr-mod
-(https://github.com/letsgosportsteam/mirrors-edge-vr-mod), used under the
-MIT License:
+This product includes code from two projects by letsgosportsteam, both used
+under the MIT License below:
+  - mirrors-edge-vr-mod (https://github.com/letsgosportsteam/mirrors-edge-vr-mod)
+  - singularity-vr-mod (https://github.com/letsgosportsteam/singularity-vr-mod),
+    the source of the D3D9 proxy / OpenXR core the mod started from
 
     MIT License
 
