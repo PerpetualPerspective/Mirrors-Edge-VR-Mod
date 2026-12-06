@@ -94,7 +94,7 @@ Requires **Visual Studio** (x86 C++ build tools) and the **OpenXR Loader SDK** (
    ```
 3. *(Optional)* Package a clean playtester ZIP (binary + installer, no `.pdb` or source):
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File tools\package-release.ps1 -Version v0.1-playtest
+   powershell -NoProfile -ExecutionPolicy Bypass -File tools\package-release.ps1 -Version v0.3.0-alpha
    ```
 
 ---

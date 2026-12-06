@@ -1,67 +1,54 @@
-MIRROR'S EDGE VR - v0.2.2-alpha
+MIRROR'S EDGE VR - v0.3.0-alpha
 
 Native stereo rendering and 6-DOF head tracking for Mirror's Edge (2008), with
-optional controller-driven hands, guns, melee, locomotion, and parkour.
-Hardware coverage is limited; motion interactions remain experimental.
+controller-driven hands, guns, melee, locomotion, and parkour.
+Tested on Quest over Steam Link; motion interactions remain experimental.
 
 INSTALLATION
 
-Download mevr-0.2.2-alpha.zip from the GitHub release's Assets section.
-It contains exactly the three files below; no INI editing is needed. The
-separate .pdb asset is only for debugging. License notices are in LICENSE.txt and NOTICE.txt.
-Future releases package the exact approved test files without changing settings.
-When notices are not already in that tested INI, LICENSES.txt accompanies the
-release as a separate asset; it does not need to be copied into Binaries.
+1. Install the Microsoft Visual C++ Redistributable (x86) if you do not
+   already have it: https://aka.ms/vs/17/release/vc_redist.x86.exe
+2. Extract this ZIP. Do not run the installer from inside the ZIP.
+3. Double-click "Install Mirrors Edge VR.bat" and confirm your Mirror's Edge
+   folder (or pick it). It copies d3d9.dll, openxr_loader.dll and
+   mevr.ini.example into the game's Binaries folder. An existing mevr.ini
+   (your settings) is kept.
+4. Connect your headset with Steam Link and start SteamVR (see SteamVR /
+   Steam Link setup below), then launch Mirror's Edge normally.
 
-1. Copy d3d9.dll, openxr_loader.dll, and mevr.ini into the game's Binaries
-   folder, beside MirrorsEdge.exe.
-2. Connect the headset through Virtual Desktop with VDXR selected as the
-   OpenXR runtime, then launch the game normally. For SteamVR, including
-   Quest over Steam Link, see SUPPORTED RUNTIMES below.
-3. Load a level for stereo gameplay. Hold Y for one second for VR settings.
-4. Resolution defaults to Auto. Quit and relaunch after the first connected
-   run so the recorded headset size takes effect.
+Manual install: copy the three files in the "files" folder into the game's
+Binaries folder, beside MirrorsEdge.exe.
 
-If gameplay stays flat afterward, quit and relaunch once. The mod may have
-loaded while the game selected a resolution that prevents stereo. Keep the
-log if this repeats.
-Auto offers only the cached headset display mode. This correction is included
-in v0.2.2-alpha, approved after Steam VR testing with PhysX disabled.
-
-This release was tested in VR on Steam with the game's PhysX disabled. If
-loading a chapter freezes, turn PhysX off in the game's settings. This was also
-reported without the mod; the underlying cause remains unresolved.
-
-Back up your mevr.ini before an update if you want to keep your settings.
-To uninstall, remove the three mod files. The mod does not replace game assets;
+To uninstall, run "Uninstall Mirrors Edge VR.bat". It removes the mod files and
+asks whether to keep your mevr.ini. The mod does not replace game assets;
 automatic resolution can update the game's user settings. Do not edit the
 installation's TdGame\Config files: the game checks their integrity.
+
+Resolution defaults to Auto. Quit and relaunch after the first connected run
+so the recorded headset size takes effect. If gameplay stays flat afterward,
+quit and relaunch once; keep the log if this repeats.
+
+If loading a chapter freezes, turn PhysX off in the game's settings. This was
+also reported without the mod; the underlying cause remains unresolved.
 
 REQUIREMENTS
 
 Game:     Mirror's Edge (2008) for Windows, not Catalyst.
-Headset:  Virtual Desktop with VDXR, or SteamVR 2.17.2+ (including Quest over
-          Steam Link; not yet headset-verified). Motion input uses the Touch layout.
+Headset:  Quest over Steam Link with SteamVR 2.17.2+ (tested). Other headsets
+          and runtimes are untested (see SUPPORTED RUNTIMES).
 Runtime:  Microsoft Visual C++ 2015-2022 Redistributable, x86:
           https://aka.ms/vs/17/release/vc_redist.x86.exe
           The x64 package alone is insufficient.
 OS:       Windows 10 or 11.
 Input:    Touch controllers, an XInput gamepad, or keyboard and mouse.
 
-Superseded 2026-11-26: v0.2.2-alpha said "SteamVR and Meta Link/Air Link are
-not supported by this mod's current 32-bit OpenXR path." SteamVR 2.17.2 and
-later ship a 32-bit OpenXR runtime, so SteamVR now works (see below). Meta
-Link/Air Link remain unsupported. Start Virtual Desktop or SteamVR before the
-game. If the mod does not load, check the x86 redistributable first.
-
 SUPPORTED RUNTIMES
 
-Virtual Desktop (VDXR):  Supported; the runtime the releases were tested on.
-SteamVR 2.17.2+, incl.   Desktop-tested on SteamVR's null HMD; not yet
-Quest over Steam Link:   headset-verified. Uses SteamVR's 32-bit OpenXR
-                         runtime (steamxr_win32.json).
-Meta Link / Air Link:    Not supported (Meta's 32-bit runtime fails in
-                         xrCreateSession).
+Steam Link + SteamVR     Tested (Quest). Uses SteamVR's 32-bit OpenXR
+2.17.2+:                 runtime (steamxr_win32.json).
+Virtual Desktop (VDXR):  Untested in this release.
+Meta Link / Air Link:    Untested. Meta's own 32-bit OpenXR runtime failed in
+                         xrCreateSession in earlier tests.
 
 SteamVR / Steam Link setup:
 1. Update SteamVR to 2.17.2 or newer (beta branch if stable is older).
@@ -273,7 +260,7 @@ during a big drop to roll out of the landing; reach an open hand out slowly
 to press a button or turn a valve (step away part-way and the wheel waits for
 you to grab it again).
 The release retains the tuned pistol alignment and bar-swing settings.
-The v0.2.2-alpha release has Debug Overlay off and Detailed Logging on.
+This release has Debug Overlay off and Detailed Logging on.
 The example and compiled fallback use these same diagnostic defaults.
 
 Keyboard shortcuts:
