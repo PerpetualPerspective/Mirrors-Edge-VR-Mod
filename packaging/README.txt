@@ -283,8 +283,9 @@ Keyboard shortcuts:
 
 KNOWN LIMITATIONS
 
-- Lights popping in the headset view: some lights flicker or pop in and out
-  as you look around. A fix is in progress.
+- Light effects showing up in view: some light sources have a glare/flare
+  effect that is just a screen effect on a flat screen, but in VR it can appear
+  as a visible shape in your view. A fix is in progress.
 - No sound when the game starts: click out of the game window (Alt+Tab to the
   desktop) and then back into it; sound returns once the game regains focus.
 

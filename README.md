@@ -44,7 +44,7 @@ Copy `d3d9.dll` and `openxr_loader.dll` from the ZIP's `files` folder (and optio
 
 ## Known Issues
 
-- **Lights popping in the headset view:** some lights flicker or pop in and out as you look around. A fix is in progress.
+- **Light effects showing up in view:** some light sources have a glare/flare effect that, on a flat screen, is just a screen effect. In VR it can appear as a visible shape in your view. A fix is in progress.
 - **No sound when the game starts:** if the game is silent after launching, click out of the game window (Alt+Tab to the desktop) and then back into it. Sound comes back once the game regains focus.
 
 ---
