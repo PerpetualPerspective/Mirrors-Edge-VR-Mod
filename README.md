@@ -15,13 +15,14 @@ A full 6-DOF OpenXR VR mod for **Mirror's Edge (2008 / PC)** with physical hand-
 - A VR headset running **SteamVR**. Tested on Quest over **Steam Link**; Virtual Desktop, Meta Link / AirLink and other OpenXR runtimes are untested.
 - The **Microsoft Visual C++ Redistributable (x86)**: [vc_redist.x86.exe](https://aka.ms/vs/17/release/vc_redist.x86.exe). Most PCs already have it.
 
-### Install (one-click)
-1. Download the release ZIP and **extract it** (don't run the installer from inside the ZIP).
-2. Double-click **`Install Mirrors Edge VR.bat`**.
-3. Confirm your auto-detected Mirror's Edge `Binaries` folder (or pick it manually).
-4. Connect your headset with **Steam Link**, start **SteamVR**, then launch Mirror's Edge normally.
+### Launcher & Auto-Updater (recommended)
+1. Download the release ZIP from [Releases](https://github.com/PerpetualPerspective/Mirrors-Edge-VR-Mod/releases) and **extract it**.
+2. Double-click **`Mirrors Edge VR Launcher.bat`**.
+3. The launcher auto-detects your Mirror's Edge `Binaries` folder, checks GitHub for new releases, installs or updates the mod with one click (preserving your `mevr.ini`), and launches Mirror's Edge in VR.
 
-To restore the vanilla game, double-click **`Uninstall Mirrors Edge VR.bat`**.
+### Standalone one-click install / uninstall
+- Double-click **`Install Mirrors Edge VR.bat`** to install the bundled files without opening the launcher.
+- Double-click **`Uninstall Mirrors Edge VR.bat`** (or use **Uninstall Mod** inside the launcher) to restore the vanilla game.
 
 ### Manual install
 Copy `d3d9.dll` and `openxr_loader.dll` from the ZIP's `files` folder (and optionally `mevr.ini.example`) into your Mirror's Edge `Binaries` folder, next to `MirrorsEdge.exe`, e.g.:
@@ -38,7 +39,8 @@ Copy `d3d9.dll` and `openxr_loader.dll` from the ZIP's `files` folder (and optio
 - **Grips:** Grab ledges, pipes, bars, valves, guns, and fore-end two-hand hold (release to throw gun)
 - **Triggers:** Shoot (both hands independently when dual-wielding), click in theatre menus
 - **Kick (not physical):** kicking with your real legs does nothing. Press the **right trigger while jumping** for the game's jump kick (it also kicks while sliding)
-- **Hold Left Thumbstick:** Pause game (SteamVR reserves the Touch Menu button)
+- **B:** Open **Objectives / in-game menu** in gameplay (also tutorial menu / Back in menus / skip flat cutscenes)
+- **Hold Left Thumbstick (0.8s):** Pause game (SteamVR reserves the Touch Menu button; short tap does nothing in gameplay so running never opens objectives by mistake)
 - **Hold Y (1s):** Open / close the in-headset **VR Settings** menu
 
 ---
@@ -78,9 +80,11 @@ Copy `d3d9.dll` and `openxr_loader.dll` from the ZIP's `files` folder (and optio
 - **Interactive VR Disarm Takedowns:** Slow-motion, beat-by-beat physical disarm choreography with visual hand prompts — snatch weapons straight out of enemy hands.
 - **Hands-On World Interactions:** Push wall/elevator buttons by hand (elevators stay in 3D stereo VR), grab and crank **valve wheels**, and sprint or shove through doors to **Door Barge**.
 
-### Theatre Mode, Laser Menus & Comfort
-- **World-Locked Theatre Screen + VR Laser Pointer:** Main menu, Pause menu, loading screens, and cutscenes automatically switch to a world-locked flat screen with VR controller laser pointing (plus stick/button fallback).
-- **In-Headset VR Settings Menu:** Tune movement, gun handling, comfort locks (pitch/roll/yaw), vignettes, hands-only/forearms/full-body visibility, and standing/seated height calibration.
+### Full-Body VR, Stereo Cutscenes, Theatre Menus & Comfort
+- **Full-Body Mode with Independent Torso Facing:** Switch **Display and body > Body visibility** to **Full body** (hands-only default) to see Faith's animated body and legs under your head with natural elbow positioning, ~45° free neck look without dragging her torso (catching up on walking, hand-confirmed turns, or stick turns), tunable **Body forward** placement (`-35` to `+15 cm`), and automatic big-gap hide to hands-only on teleports.
+- **Flat or 3D Stereo Cutscenes:** Watch cutscenes on a world-locked theatre screen (**Flat**) or in full 3D **Stereo** with smooth headset-only look tracking and Faith's authored cutscene animations.
+- **World-Locked Theatre Screen + VR Laser Pointer:** Main menu, Pause menu, and loading screens automatically switch to a world-locked flat screen with VR controller laser pointing (plus stick/button fallback).
+- **In-Headset VR Settings Menu:** Tune movement, gun handling, comfort locks (pitch/roll/yaw), vignettes, body visibility/forward offset, and standing/seated height calibration.
 
 ---
 

@@ -279,6 +279,24 @@ BodyVisibility = hands
 ; ShoulderDetach: on | off. Diagnostic. off stops the mod borrowing the game's RootControl and
 ; CameraJoint control slot to detach the shoulders (hands then stay on the game's shoulders).
 ShoulderDetach = on
+; BodyFollowHead: on | off. BodyVisibility = full only. Keeps the full body under your VR head:
+; each frame the body slides so her neck sits behind your eyes (tuned by BodyForwardCm), the hips
+; and legs follow half as far so a lean bends at the waist, and the arms are re-solved so tracked
+; hands stay exactly on the controllers, with natural elbows (down and out at rest, swinging
+; with how you angle the controller). off shows the body where the game animates it.
+BodyFollowHead = on
+; BodyForwardCm: -35..15 (default -18). BodyVisibility = full only. Forward/back placement of
+; Faith's body relative to your eyes in centimetres; more negative moves the chest further behind
+; your view (fixes feeling inside her body). Also in VR menu: Display and body > Body forward.
+BodyForwardCm = -18
+; BodyTorsoHeading: on | off (default on). BodyVisibility = full only. Keeps Faith's torso facing
+; independent from head look (~45 deg free neck turn each way); torso catches up when walking,
+; when your hands confirm a turn, on stick/snap turns, or when turning past the neck limit.
+BodyTorsoHeading = on
+; BodyGapHide: on | off (default on). BodyVisibility = full only. Temporarily hides torso and legs
+; (falling back to hands-only) whenever the body drifts too far from your head (big gap or
+; teleport) instead of showing it stretched.
+BodyGapHide = on
 ; ViewAnchor: body | game. Default body: places the VR view from Faith's collision capsule plus
 ; learned standing offsets instead of the animated CameraJoint bone (blends smoothly to existing
 ; pipe/ledge/bar anchors and cutscenes). Set to game for the legacy camera-plus-patches path.
@@ -719,6 +737,12 @@ TestStall = 0
 TestWideFov = off
 OcclusionMode = 0
 
+; NoCulling: off (default) keeps normal culling. on draws everything in front of you: every occlusion query answers
+; "visible" and the engine's culling FOV is pushed to 170 degrees, so a scene or scripted camera
+; pointing away from where you look never leaves holes. Slower in dense areas (about 30% in the
+; StereoOcclusion measurement; the first headset test found it too slow to be the default).
+NoCulling = off
+
 ; StereoOcclusion: keep the game's occlusion culling (not drawing what is behind walls) working
 ; in stereo by testing each hidden-object box once per eye. Off = the old behaviour, where every
 ; object is reported visible in stereo - about 30% fewer frames in dense areas.
@@ -836,7 +860,12 @@ ShowFPS = off
 ;           nothing, B or left stick click sends the game's skip (its Back button; some
 ;           scenes, like the Training intro, still play in full), Menu pauses.
 ;           Stereo resumes where the scene left Faith, facing her direction.
-;   stereo  the earlier behaviour: the scene plays in stereo around your head.
+;   stereo  the scene plays in stereo, but only your headset turns the view: the scene's
+;           camera never pans, bobs or shakes your head. You ride along with its position
+;           (filtered), first-person scenes keep the facing you had, and a scene filmed by a
+;           separate camera is put in front of you at the start and at each cut. Your
+;           BodyVisibility still applies; a full body holds its legs in her last standing
+;           pose (the game leaves them unanimated there).
 FlatScreenMode = world
 FlatScreenDistance = 2
 FlatScreenWidth = 2

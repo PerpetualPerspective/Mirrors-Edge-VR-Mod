@@ -34,8 +34,10 @@ Copy-Item -Force $dllPath (Join-Path $filesStage 'd3d9.dll')
 Copy-Item -Force $xrPath  (Join-Path $filesStage 'openxr_loader.dll')
 Copy-Item -Force $iniPath (Join-Path $filesStage 'mevr.ini.example')
 
-# One-click installer, uninstaller, docs & third-party notices
+# One-click launcher (with GitHub auto-updater), installer, uninstaller, docs & third-party notices
 foreach ($f in @(
+    'Mirrors Edge VR Launcher.bat',
+    'launcher.ps1',
     'Install Mirrors Edge VR.bat',
     'Uninstall Mirrors Edge VR.bat',
     'install.ps1',

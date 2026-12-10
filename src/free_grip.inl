@@ -423,7 +423,7 @@ static void FreeGripGameTick(uintptr_t pawn, int moveState)
         }
     }
 
-    if (!c.enabled || !g_motionHands || g_cutsceneFlat || moveState == fg::MCutscene) {
+    if (!c.enabled || !g_motionHands || g_cutsceneActive || moveState == fg::MCutscene) {
         FgEaseFinish(pawn, "climbed over (cut short)");
         if (g_fgOwning) FgStandDown(pawn, !c.enabled ? "free grip turned off" : "cutscene", false, fg::V3());
         g_fgHand[0].holding = g_fgHand[1].holding = false;

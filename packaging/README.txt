@@ -1,4 +1,4 @@
-MIRROR'S EDGE VR - v0.3.0-alpha
+MIRROR'S EDGE VR - v0.4.0-alpha
 
 Native stereo rendering and 6-DOF head tracking for Mirror's Edge (2008), with
 controller-driven hands, guns, melee, locomotion, and parkour.
@@ -8,13 +8,15 @@ INSTALLATION
 
 1. Install the Microsoft Visual C++ Redistributable (x86) if you do not
    already have it: https://aka.ms/vs/17/release/vc_redist.x86.exe
-2. Extract this ZIP. Do not run the installer from inside the ZIP.
-3. Double-click "Install Mirrors Edge VR.bat" and confirm your Mirror's Edge
-   folder (or pick it). It copies d3d9.dll, openxr_loader.dll and
-   mevr.ini.example into the game's Binaries folder. An existing mevr.ini
-   (your settings) is kept.
+2. Extract this ZIP. Do not run the launcher or installer from inside the ZIP.
+3. Double-click "Mirrors Edge VR Launcher.bat" (recommended) to auto-detect
+   your Mirror's Edge folder, install or update directly from GitHub
+   (https://github.com/PerpetualPerspective/Mirrors-Edge-VR-Mod), open settings
+   or logs, and launch in VR. Existing mevr.ini settings are always preserved.
+   (Alternatively, double-click "Install Mirrors Edge VR.bat" to install the
+   bundled files directly.)
 4. Connect your headset with Steam Link and start SteamVR (see SteamVR /
-   Steam Link setup below), then launch Mirror's Edge normally.
+   Steam Link setup below), then launch Mirror's Edge.
 
 Manual install: copy the three files in the "files" folder into the game's
 Binaries folder, beside MirrorsEdge.exe.
@@ -64,7 +66,8 @@ SteamVR / Steam Link setup:
 Menus on SteamVR: SteamVR keeps the Touch menu button for its dashboard.
 Hold Y for one second for VR settings. For the game's pause menu (in gameplay,
 flat menus, or cutscenes), hold the left thumbstick click for 0.8 s; a short
-click is still the in-game menu (or cutscene skip). Quest controllers over
+click is the in-game menu in flat menus (or cutscene skip); in gameplay
+the in-game menu / objectives is on B. Quest controllers over
 Steam Link use the Touch layout. Index and Vive have suggested bindings too
 (not yet hardware-tested); SteamVR's controller binding UI can rebind every
 action.
@@ -86,8 +89,9 @@ CONTROLS - TOUCH CONTROLLERS
 
 Left controller:
   Thumbstick          Move / strafe
-  Thumbstick click    Tap: Back / in-game menu, including the tutorial menu
-                      (sent on release); hold 0.8 s: native pause menu
+  Thumbstick click    Hold 0.8 s: native pause menu (quit to the main menu
+                      from there). A tap does nothing in gameplay, so
+                      clicking it while running opens nothing
   Trigger             Crouch / slide; fires a tracked left-hand pistol instead
   Grip                Jump with Hand tracking off; grip with it on
   X                   Reaction Time
@@ -97,14 +101,15 @@ Left controller:
 
 Right controller:
   Thumbstick L/R      Turn; Smooth or Snap in VR settings
-  Thumbstick up/down  With Hand tracking on: jump / quick-turn
+  Thumbstick up/down  With Hand tracking on: jump / hold to crouch or slide
                       With Hand tracking off: native look axis
   Thumbstick click    Weapon zoom, where supported
   Trigger             Attack / fire; tracked guns use the holding hand's trigger
   Grip                Quick-turn / look behind with Hand tracking off;
                       grip with it on
   A                   Use / interact
-  B                   Look at the game's point of interest
+  B                   Back / in-game menu and objectives, including the
+                      tutorial menu
 
 Center the stick between snaps or repeated jump/quick-turn inputs.
 With a tracked left-hand pistol, the right trigger no longer fires it.
@@ -196,8 +201,12 @@ Menus on the flat screen:
   default, exactly as the game directs them (your hands and body too). Gameplay controls do nothing then: B or a left stick click tap sends
   the game's skip (pad Back; the Training intro still plays in full), Menu or
   holding left stick click 0.8 s pauses. Afterwards stereo resumes where Faith ended up, facing her direction.
-  Cutscenes = Stereo on the Flat screen page (CutsceneMode = stereo) restores
-  the old behaviour.
+  Cutscenes = Stereo on the Flat screen page (CutsceneMode = stereo) plays them
+  in stereo instead: only your headset turns the view (the scene never pans or
+  shakes your head) and you ride along with the scene camera. A full body holds
+  its legs in her last standing pose in scenes.
+  NoCulling = on in mevr.ini stops scenery dropping out of view in scenes, at a
+  real frame-rate cost (off by default).
   Launch logos: add SkippableMovies=StartupMovie under [FullScreenMovie] in
   Documents\EA Games\Mirror's Edge\TdGame\Config\TdEngine.ini, and any pad
   button then skips the whole logo reel. The mod does not edit that file.
@@ -225,6 +234,9 @@ Settings save automatically to the active mevr.ini.
 Hands and movement:       Hand tracking, arm swing, guns, melee, parkour,
                           body visibility (hands only by default; forearms or full body)
                           (hands only: the body shows briefly during kicks so they hit)
+                          (full body stays under your head with independent torso facing,
+                          adjustable Body forward offset, and big-gap hide to hands-only;
+                          BodyFollowHead = off in mevr.ini shows it where the game animates it)
   > Guns:                 Guns, all guns, gun weight/recoil/rumble (0-200%), pump/bolt by hand
   > Parkour feel:         Jump gesture, swing effort, stick walk only, quick squat, vibration
     > Parkour assists:    Experimental jump power, wall-jump, mantle, smoothing
@@ -303,9 +315,7 @@ https://github.com/letsgosportsteam/mirrors-edge-vr-mod
 
 LICENCE
 
-Apache License 2.0 - copyright 2026 PerpetualPerspective. See LICENSE.txt and
-NOTICE.txt (NOTICE.txt also carries the MIT notice for the letsgosportsteam
-code this builds on). Third-party notices are in THIRD_PARTY_NOTICES.txt.
+MIT - the project and third-party notices are included as comments in mevr.ini.
 Mirror's Edge is a trademark of Electronic Arts Inc. This project is not
 affiliated with or endorsed by EA or DICE, contains no game code or assets,
 and requires a legally obtained copy of the game.

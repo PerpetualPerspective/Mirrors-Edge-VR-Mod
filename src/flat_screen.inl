@@ -34,7 +34,6 @@ static bool                g_flatOwnsHead = false;     // world screen: head doe
 static bool                g_flatMenuWanted = false;
 static bool                g_flatCutscenePad = false;  // cutscene pad: only Back (skip) and Start
 static mevr::CutsceneDetector g_cutscene;
-static long                g_cutsceneStartFrame = 0;
 static mevr::FlatMenuGate  g_flatMenuGate;
 
 static bool FlatScreenLoadSetting(const char* key, const char* val)
@@ -193,6 +192,15 @@ static bool FlatLevelLive(float* camDist, float* pawnDist)
     return *camDist >= kVMMinCamDist || *pawnDist >= kVMMinCamDist;
 }
 
+// Placed in a level, stereo not armed yet: the seconds the positional-tracking centre can use
+// to settle before VR comes on (see the caller in the frame loop).
+static bool LoadInPlayerPlaced()
+{
+    if (!g_xrReady || g_autoDone || !g_playerPawn || !g_playerCtl || MenuPaused() == 1) return false;
+    float camDist, pawnDist;
+    return FlatLevelLive(&camDist, &pawnDist);
+}
+
 static void FlatScreenFrameEnd(int layerKind)
 {
     if (layerKind == 0 || layerKind == 1) g_flatShown = layerKind == 0;
@@ -333,12 +341,13 @@ static void CutsceneApply(const mevr::CutsceneSignals& s, const char* viewClass)
             mevr::cutsceneReasonName(g_cutscene.reason), mevr::CutsceneDetector::kEndFrames,
             g_frames - g_cutsceneStartFrame,
             g_cutsceneMode == 0 ? "stereo resumes from Faith's position and facing" : "stereo continues");
-        if (g_cutsceneMode == 0) {
-            InterlockedExchange(&g_sixDofRebaseRequest, 1);
-            g_climbYawRefOk = false; g_climbYawHold = 0;
-        }
+        // Both modes: the scene has moved Faith, so the 6-DOF centre goes back under the head
+        // (in stereo the cutscene view was carried by the scene camera, not the capsule).
+        InterlockedExchange(&g_sixDofRebaseRequest, 1);
+        g_climbYawRefOk = false; g_climbYawHold = 0;
     }
     g_cutsceneFlat = g_cutscene.active && g_cutsceneMode == 0;
+    g_cutsceneActive = g_cutscene.active;
     // First-person cutscenes (bCinematicMode / TdMove_Cutscene) layer CameraJoint animation on
     // top of Controller.Rotation.Pitch. Clear the player's pre-cutscene VR head pitch ONCE on
     // cutscene entry (f+0..f+1, before CutsceneDetector's 2-frame debounce), and hold head

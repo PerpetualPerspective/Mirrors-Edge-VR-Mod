@@ -399,7 +399,7 @@ static void PhysLookFreeTick(uintptr_t pawn, int moveState)
 {
     static long s_cleared = 0;
     const PhysField& f = g_physFields[PFConstrainLook];
-    if (f.offset < 0 || !f.mask || g_cutsceneFlat || moveState == 93) return;
+    if (f.offset < 0 || !f.mask || g_cutsceneActive || moveState == 93) return;
     uintptr_t move = 0;
     char kind[64] = "";
     if (!ReadMoveClassName(pawn, moveState, kind, sizeof(kind), &move) || !move) return;
@@ -480,7 +480,7 @@ static void PhysMoveFlagsTick(uintptr_t pawn)
         };
         clearBit(av, st == mevr::phys::move::Crouch, avList, sizeof(avList), &avN);
         clearBit(aw, true, awList, sizeof(awList), &awN);
-        clearBit(cl, !g_cutsceneFlat && st != 93, clList, sizeof(clList), &clN);
+        clearBit(cl, !g_cutsceneActive && st != 93, clList, sizeof(clList), &clN);
     }
     if (fresh || avN || awN)
         Log("*** [moves] %s: bAvoidLedges off on %d (%s) - a crouched body can step out of a vent;"

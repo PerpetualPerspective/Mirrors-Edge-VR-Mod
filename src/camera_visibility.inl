@@ -94,6 +94,29 @@ static void CameraVisibilityAfterScript(uintptr_t object,uint32_t node,void* sta
     int32_t base[3]{},cached[3]{},corrected[3]{};
     if(address<0x10000||(address&3)||!SafeRead(address,base,12)||
         !SafeRead(object+g_offCamRot,cached,12)||memcmp(base,cached,12))return;
+    // Stereo cutscene: the view is the headset alone in a frozen yaw frame (d3d9.cpp
+    // StereoCutsceneEyeMatrix), not the scene camera plus a head delta. The engine camera is
+    // given that same absolute rotation, so culling covers where the player actually looks.
+    // A scripted look outside a cutscene with the direct view kept (elevator buttons) is the
+    // same case in play's yaw frame.
+    const bool stereoScene=g_cutsceneActive&&!g_cutsceneFlat;
+    if(stereoScene||(g_scriptedLookDirect&&g_directWorldYawValid)){
+        if(stereoScene&&(!g_cineFrameReady||g_cineFrameKey!=g_cutsceneStartFrame))return;
+        const float frameYaw=stereoScene?g_cineFrameYaw:g_directWorldYaw;
+        XrView views[2]{};
+        if(!ReadLastValidViews(views))return;
+        const XrQuaternionf q=views[0].pose.orientation;
+        const float qa[4]={q.x,q.y,q.z,q.w};
+        float R[3],U[3],F[3];
+        mevr::XrQuatToUEBasis(qa,frameYaw,R,U,F);
+        const float h=sqrtf(F[0]*F[0]+F[1]*F[1]);
+        const float rad=3.14159265358979323846f/32768.0f;
+        const float pitch=atan2f(F[2],h),yaw=atan2f(F[1],F[0]);
+        if(!std::isfinite(pitch)||!std::isfinite(yaw))return;
+        corrected[0]=(int32_t)lroundf(pitch/rad);
+        corrected[1]=(int32_t)lroundf(yaw/rad);
+        corrected[2]=0;
+    } else
     if(!SampleScriptedHeadAngles(true)||
         !ComposeScriptedCameraRotation(base,g_cinematicYaw,g_cinematicPitch,corrected))return;
     if(!WriteRigBytes(address,corrected,12))return;
@@ -103,6 +126,10 @@ static void CameraVisibilityAfterScript(uintptr_t object,uint32_t node,void* sta
     memcpy(g_scriptedCameraRotation,corrected,12);
     ReleaseSRWLockExclusive(&g_scriptedCameraLock);
     static long next=0;if(g_frames>=next){
+        if(stereoScene||g_scriptedLookDirect)
+            Log("[visibility] stereo cutscene / scripted look: engine camera faces the headset view before culling frame=%ld rot(%d,%d)",
+                g_frames,corrected[0],corrected[1]);
+        else
         Log("[visibility] head look applied before engine culling frame=%ld yaw=%.2f pitch=%.2f deg",
             g_frames,g_cinematicYaw*57.29578f,g_cinematicPitch*57.29578f);next=g_frames+300;}
 }

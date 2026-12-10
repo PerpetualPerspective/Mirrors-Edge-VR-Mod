@@ -8,9 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 
-// Pure, dependency-free P1 Height Calibration logic for mirrors-edge-vr-mod.
-// Clean-room design: cleanroom/height-calibration-design.md.
-// Unit-tested standalone via tools/test-height-calibration.ps1 (/W4 /WX /std:c++17 x86).
+// Pure, dependency-free Height Calibration logic for Mirror's Edge VR.
 namespace mevr {
 
 namespace height {

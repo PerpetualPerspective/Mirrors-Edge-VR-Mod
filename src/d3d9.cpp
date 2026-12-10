@@ -189,6 +189,7 @@ static void PreGameHeightGateTick(XrTime when, bool focused, bool holdActive, bo
 static int PreGameHeightGateLayers(XrTime when, XrCompositionLayerQuad* outLayers, int maxLayers);
 static void PreGameHeightGateSpaceSwapped();
 static bool VrMenuOwnsTheatre();
+static bool LoadInPlayerPlaced(); // flat_screen.inl: placed in a level, stereo not armed yet
 static int VrMenuLayers(XrTime when, XrCompositionLayerQuad* outLayers, int maxLayers);
 // Flat virtual screen (flat_screen.inl), driven from the frame loop below its call sites.
 static void FlatScreenFillQuad(XrTime when, float aspect, XrCompositionLayerQuad* quad);
@@ -212,6 +213,18 @@ static void TheatreSetTriggers(float leftTrig, float rightTrig);
 static void CutsceneTick();
 static volatile bool g_cutsceneFlat = false;
 static volatile bool g_cutsceneHoldHead = false; // frame-0 hold before CutsceneDetector's 2-frame debounce
+// Any cutscene, flat OR stereo (CutsceneMode). The game owns Faith's body and camera for its
+// length: no hand IK, body anchor, eye-height hold, CameraJoint pin, direct view matrix or
+// roomscale pawn moves. g_cutsceneFlat stays the RENDER gate (mono frame on the flat screen).
+// 2026-12-10: in stereo these all kept running - the view stayed on the capsule while the scene
+// animated her camera, so the head "flew out of the body".
+static volatile bool g_cutsceneActive = false;
+// Stereo cutscene view frame (StereoCutsceneEyeMatrix), published so the engine-side camera
+// (camera_visibility.inl) can face where the headset looks and cull for that view.
+static volatile bool  g_cineFrameReady = false;
+static volatile float g_cineFrameYaw = 0.0f;
+static volatile long  g_cineFrameKey = -1;
+static long g_cutsceneStartFrame = 0;   // frame the current cutscene began (flat_screen.inl)
 static volatile bool g_pauseMenuFlat = false; // game's native pause menu -> flat theatre screen
 static bool VrMenuSuppressesPauseFlat();
 // Free grip (docs/FREE_GRIP_SPEC.md): while a hand holds an edge, pipe or bar the mod moves the
@@ -247,6 +260,11 @@ static void  InstallXInputHook();
 void         RecenterSixDof();
 static void  RecenterSixDofOnSpaceChange();
 static long  g_frames        = 0;
+// Indexed draws per game frame. A loading screen is a handful; the 3D world is hundreds to
+// thousands. Used to tell "the level is drawing" apart from "still loading" before the player
+// controller has been found (FindPlayerController retries sooner once the world draws).
+static volatile long g_drawsThisFrame = 0, g_drawsLastFrame = 0;
+static constexpr long kWorldFrameDraws = 150;
 static bool  g_describedBackbuffer = false;
 
 static LONG  g_poolDefault = 0, g_poolManaged = 0, g_poolSystemMem = 0, g_poolScratch = 0;
@@ -542,6 +560,38 @@ static bool FindTdEngineIni(wchar_t* out, size_t count)
         return true;
     }
     return false;
+}
+
+// Read ResX / ResY as TdEngine.ini has them now. Same line-anchored match as the writer below.
+static bool ReadEngineResolution(UINT* w, UINT* h)
+{
+    *w = *h = 0;
+    wchar_t path[MAX_PATH];
+    if (!FindTdEngineIni(path, MAX_PATH)) return false;
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(f, &size) || size.QuadPart <= 0 || size.QuadPart > 4 * 1024 * 1024) {
+        CloseHandle(f); return false;
+    }
+    const DWORD len = (DWORD)size.QuadPart;
+    char* buf = new (std::nothrow) char[len + 1];
+    if (!buf) { CloseHandle(f); return false; }
+    DWORD got = 0;
+    const bool read = ReadFile(f, buf, len, &got, nullptr) && got == len;
+    CloseHandle(f);
+    if (!read) { delete[] buf; return false; }
+    buf[len] = 0;
+    for (DWORD i = 0; i < len; ) {
+        DWORD e = i;
+        while (e < len && buf[e] != '\n') ++e;
+        if (e - i > 5 && strncmp(buf + i, "ResX=", 5) == 0) *w = (UINT)atoi(buf + i + 5);
+        if (e - i > 5 && strncmp(buf + i, "ResY=", 5) == 0) *h = (UINT)atoi(buf + i + 5);
+        i = e + 1;
+    }
+    delete[] buf;
+    return *w > 0 && *h > 0;
 }
 
 // Rewrite ResX / ResY in place. Returns true if the file now names this size.
@@ -2055,6 +2105,8 @@ static long   g_swingCrouches = 0;
 #include "parkour_feel.h"
 #include "parkour_hints.h"
 #include "body_visibility.h"
+#include "body_follow_head.h"
+#include "cutscene_view.h"
 #include "height_calibration.h"
 #include "crouch_view_hold.h"
 #include "view_anchor.h"
@@ -2115,6 +2167,19 @@ static float g_physBalanceOut = 0.0f;   // last beam strafe, for the overlay
 // Mesh1p, every other bone collapses onto a wrist or the camera joint (see BodyVisibilityApply).
 // Needs MotionHands, which is what lets the pose hook recognise Mesh1p.
 static mevr::BodyMode g_bodyVisibility = mevr::BodyMode::Hands;
+// BodyFollowHead = on | off (BodyVisibility = full only; body_follow_head.h): after the pose is
+// composed, slide the body so its animated neck sits under the VR head, and re-solve the
+// arms so the tracked hands stay put. off shows the body exactly where the game animates it.
+static bool g_bodyFollowHead = true;
+// BodyForwardCm: -35..+15 cm (default -18). Shifts Faith's full body forward or back relative
+// to your eyes; more negative pushes the chest further behind the view.
+static int  g_bodyForwardCm = -18;
+// BodyTorsoHeading = on | off: let the head turn ~45 deg freely on the neck without dragging
+// Faith's torso; the torso catches up on walking, hand-confirmed turns, or past the neck limit.
+static bool g_bodyTorsoHeading = true;
+// BodyGapHide = on | off: collapse torso and legs to hands-only when the body drifts too far
+// from the head (big gap or teleport) instead of showing it stretched.
+static bool g_bodyGapHide = true;
 // ShoulderDetach = off stops the mod borrowing the game's RootControl / CameraJoint control slot
 // for the shoulders (diagnostic, 2026-11-28): it answers whether that borrowing is what lifts
 // the CameraJoint bone 100-170 UU on shots, hits and stand-ups.
@@ -2179,7 +2244,6 @@ static bool   g_climbSmoothing = false;      // B4: ClimbSmoothing = off
 static float  g_speedVignette = 0.0f;        // C1: SpeedVignette = off|low|medium|high (0..0.85)
 static bool   g_fallVignette = false;        // C1: FallVignette = off
 static bool   g_gestureHints = true;         // C2: GestureHints = on
-// F.E.A.R. VR Addendum UX options (cleanroom/fear-vr-addendum.md):
 static int    g_moveHeading = 0;             // MoveHeading: 0 = head (default), 1 = controller
 static bool   g_seatedMode = false;          // SeatedMode: suppress physical crouch while seated
 static bool   g_southpaw = false;            // Southpaw: swap left/right Quest sticks
@@ -2197,7 +2261,7 @@ static uint32_t             g_hintSavedMask = 0;
 static bool                 g_hintsGameplayActive = false;
 static mevr::VignetteFilter g_vignetteFilter;
 static float                g_vignetteStrength = 0.0f;
-// P1 Height Calibration state (cleanroom/height-calibration-design.md).
+// Height calibration state.
 static mevr::HeightConfig         g_heightCfg;
 static mevr::HeightSample         g_heightSample;
 static mevr::FloorOracleCache     g_floorOracle;
@@ -8706,7 +8770,7 @@ static float ArmSwingDeflection(XrTime when, float physX, float physY)
     if (g_jogStrideOn && g_armSwing && g_haveCrouchBaseline && g_swingHeadPosValid && g_headAxesOk) {
         const float neckY = g_swingHeadPosY - 0.08f * g_headForward.y;
         const bool groundOk = !g_seatedMode && !g_swingCrouching && g_pkMode == PK_NONE &&
-                              !g_freeGripActive && !g_cutsceneFlat && g_feelMoveState == 1;
+                              !g_freeGripActive && !g_cutsceneActive && g_feelMoveState == 1;
         const bool stickBack = physY < -0.25f;
         g_jogStrideCfg.enabled = g_jogStrideOn;
         const float jogDefl = g_jogStride.update((double)when * 1e-9, neckY, g_crouchBaselineY,
@@ -8759,7 +8823,8 @@ static float ArmSwingDeflection(XrTime when, float physX, float physY)
 
 // ================================================================ the right stick as two buttons
 //
-// StickJumpTurn turns the right stick's Y axis into GBA_Jump (up) and GBA_LookBehind (down).
+// StickJumpTurn turns the right stick's Y axis into GBA_Jump (up) and GBA_Crouch (down, held -
+// it was GBA_LookBehind until 2026-12-08; see the crouch mapping in the pad builder).
 //
 // ---- why the axis has to be CONSUMED, not shared ----
 //
@@ -8789,7 +8854,7 @@ struct StickAction {
     XrTime since = 0;
     long   presses = 0;
 };
-static StickAction g_stickJump, g_stickTurn;
+static StickAction g_stickJump;
 
 static const float kStickActionOn   = 0.75f;   // push past this to fire
 static const float kStickActionOff  = 0.45f;   // and back inside this to re-arm
@@ -9610,6 +9675,11 @@ static bool XrSyncInput(XrTime when)
 
         if (!gate.waitNeutral && flatOwned == gate.menu)
             lClickPulse = g_leftStickClick.sample(GetTickCount64(), rawLClick);
+        // 2026-12-06: in gameplay a left stick TAP does nothing. The left stick is the movement
+        // stick, and a tester opened the objectives screen over and over by clicking it while
+        // running. B is the objectives / in-game menu button in gameplay now (see the B mapping
+        // below). The 0.8 s hold still pauses everywhere; menus and cutscenes keep the tap.
+        if (!flatOwned && lClickPulse == 1) lClickPulse = 0;
 
         mevr::FlatMenuControls fc;
         fc.moveX = menuMX; fc.moveY = menuMY; fc.lookX = menuLX; fc.lookY = menuLY;
@@ -9693,11 +9763,18 @@ static bool XrSyncInput(XrTime when)
     g_padSentRX = lx;               // the turn axis - see the climb trace
     s.Gamepad.sThumbRY = axis(ly);
 
-    // The right stick's Y axis belongs to jump and quick turn now, not to pad pitch. Zeroed
+    // The right stick's Y axis belongs to jump and crouch now, not to pad pitch. Zeroed
     // AFTER the assignment above rather than instead of it, so the raw axis still reaches the
     // window accumulators below and a [pad] report keeps describing the physical stick.
     const bool stickJump = StickActionTick(&g_stickJump, when,  ly, lx, "JUMP");
-    const bool stickTurn = StickActionTick(&g_stickTurn, when, -ly, lx, "QUICK TURN");
+    // 2026-12-08, user's call: right stick DOWN is crouch / slide (held), not quick turn. Held
+    // for as long as the stick is, with hysteresis so a stick resting near the line cannot
+    // flicker it; the same dominance test as the jump keeps a hard turn from crouching.
+    static bool s_stickCrouch = false;
+    if (!g_stickJumpTurn || !std::isfinite(ly) || !std::isfinite(lx)) s_stickCrouch = false;
+    else if (!s_stickCrouch) s_stickCrouch = ly < -0.75f && fabsf(ly) > fabsf(lx);
+    else s_stickCrouch = ly < -0.5f;
+    const bool stickCrouch = s_stickCrouch;
     if (g_stickJumpTurn) s.Gamepad.sThumbRY = 0;
 
     // ---- AS.1a: the curve sweep OVERRIDES the left stick while it runs ----
@@ -9890,6 +9967,8 @@ static bool XrSyncInput(XrTime when)
         }
     }
     if (applySwingCrouch) s.Gamepad.bLeftTrigger = 0xFF;
+    // Right stick down: crouch / slide, the same button the left trigger presses.
+    if (stickCrouch) s.Gamepad.bLeftTrigger = 0xFF;
     // PK.42: the same button, for the opposite reason. AS.3 refuses to press it on a ledge
     // because it lets go; this presses it BECAUSE it lets go, once the player has stopped
     // holding a hold they were holding. Full, for the reason directly above.
@@ -9905,7 +9984,11 @@ static bool XrSyncInput(XrTime when)
     WORD b = 0;
     if (sendA) b |= MEVR_PAD_A;
     if (physOut.use) b |= MEVR_PAD_A;   // reach to use
-    if (bl(g_aB)) b |= MEVR_PAD_B;
+    // B is BACK in gameplay (objectives / in-game menu), not pad B. Pad B is the game's
+    // look-at-point-of-interest, which turns the game camera away from the headset view - the
+    // engine then culls what the player is actually looking at. 2026-12-06, user's call: the
+    // look-at is not worth keeping, and the objectives needed a home off the movement stick.
+    if (bl(g_aB)) b |= MEVR_PAD_BACK;
     if (bl(g_aX)) b |= MEVR_PAD_X;
     static bool s_prevShortY = false;
     const bool yEdge = shortY && !s_prevShortY;   // the pulse lasts 100 ms: one request per press
@@ -10053,7 +10136,6 @@ static bool XrSyncInput(XrTime when)
     // this jump without the mod knowing - test 2 was a physical press with the hands still
     // anchored, and a stand-down keyed only to PK.46's launch would have missed it entirely.
     if (g_pkMode == PK_BAR && (b & MEVR_PAD_LSHOULDER)) g_pkBarJumpHold = kPkBarJumpHold;
-    if (stickTurn) b |= MEVR_PAD_RSHOULDER;
     WallClimbVrTick(when, g_feelMoveState, &b, &s.Gamepad.sThumbLY);
     // Free grip: the stick never moves a gripping player, and jump is kept for the launch -
     // remembered here, applied when the last hand opens.
@@ -10314,12 +10396,12 @@ static void ReportPadState()
     // The peaks are this window's; the two press counts are running totals for the process, the
     // way [swing] counts its jumps. Said outright because every other number on these lines
     // resets, and a total read as a window figure is a different fault report entirely.
-    Log("[pad]   grips peak L %.2f R %.2f -> %s  |  right stick jump/turn %s,"
-        " %ld/%ld presses so far",
+    Log("[pad]   grips peak L %.2f R %.2f -> %s  |  right stick jump/crouch %s,"
+        " %ld jump presses so far",
         g_gripPeak[0], g_gripPeak[1],
         g_gripToGrip ? "the hand pose, NOT the game" : "LSHOULDER/RSHOULDER at 0.50",
         g_stickJumpTurn ? "on (pad pitch is spent)" : "off",
-        g_stickJump.presses, g_stickTurn.presses);
+        g_stickJump.presses);
 
     // The two conclusions worth stating outright, because the numbers above are only obvious
     // once you already know which fault you are looking at.
@@ -11555,6 +11637,20 @@ static void SubmitTestQuad()
     // EnsureEyeSwapchains needs g_scFormat, which this sets; the quad runs on every frame before
     // the first stereo submission, so the format is chosen by then.
     PerfScope perfQuad(mevr::kPerfQuad);
+    // Positional tracking waits for the head to hold still for half a second before it sets its
+    // centre, and it used to start counting only once stereo was on - so looking around straight
+    // after a load left the view with no positional movement for 10+ s (2026-12-08). Once the
+    // player is placed in the level, the seconds before stereo arms count too; UpdateSixDof reads
+    // the latched result.
+    if (!stereoSubmitted && fs.shouldRender && g_viewSpace != XR_NULL_HANDLE &&
+        g_xrSpace != XR_NULL_HANDLE && !g_startupStability.locked && LoadInPlayerPlaced()) {
+        XrSpaceLocation hl{ XR_TYPE_SPACE_LOCATION };
+        if (XR_SUCCEEDED(xrLocateSpace(g_viewSpace, g_xrSpace, fs.predictedDisplayTime, &hl))) {
+            const bool ok = (hl.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
+            const float hp[3] = { hl.pose.position.x, hl.pose.position.y, hl.pose.position.z };
+            g_startupStability.update(hp, ok, (double)fs.predictedDisplayTime * 1e-9, nullptr);
+        }
+    }
     if (mevr::quadCopyNeeded(fs.shouldRender == XR_TRUE, stereoSubmitted) && EnsureSwapchain(wantW, wantH)) {
         uint32_t idx = 0;
         XrSwapchainImageAcquireInfo ai{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
@@ -14054,7 +14150,7 @@ static void LateReanchorP13Pose(uintptr_t pawn, P13PoseSnapshot* pose)
     // and live capsule target. Completely eliminates head-relative timestamp mismatch so
     // turning your head never jerks stationary hands or guns.
     if (havePawn && g_directViewMatrix && g_directViewReady && g_directWorldYawValid &&
-        !g_cutsceneFlat && g_anchorValid && g_xrSpace != XR_NULL_HANDLE &&
+        !g_cutsceneActive && g_anchorValid && g_xrSpace != XR_NULL_HANDLE &&
         g_viewSpace != XR_NULL_HANDLE && g_predTime != 0 && g_offMoveState >= 0) {
         uint8_t st = 0xFF;
         if (SafeRead(pawn + g_offMoveState, &st, 1)) {
@@ -15942,7 +16038,10 @@ static uintptr_t FindPlayerController()
     static uint32_t walkCursor = 0;
     static double walkMs = 0.0;
     const double t0 = NowMs();
-    const double kBudgetMs = 3.0;
+    // 10 ms, up from 3: this walk only runs while there is NO controller - a load, or a level
+    // that has just appeared - and at 3 ms its ~1.2 s of work took 400+ frames, seconds of flat
+    // view before stereo could even start arming (2026-12-08).
+    const double kBudgetMs = 10.0;
     if (walkCursor >= count) walkCursor = 0;
     uint32_t i = walkCursor;
     for (; i < count; ++i) {
@@ -15964,7 +16063,10 @@ static uintptr_t FindPlayerController()
     walkCursor = 0;
     // Backoff, for the reason recorded at FindSwanNeck: an uncached full walk on the render
     // thread costs hundreds of thousands of syscalls a frame.
-    g_ctlNextTry = g_frames + 600;
+    // ⚠️ Except while the world is already drawing: a new level is up and stereo cannot start
+    // arming until its controller is found, so 600 frames of backoff would be up to ~8 s more
+    // of the flat view. The walk is time-sliced.
+    g_ctlNextTry = g_frames + (g_drawsLastFrame >= kWorldFrameDraws ? 30 : 600);
     if (!g_ctlMissLogged) { g_ctlMissLogged = true; Log("[head] no live TdPlayerController yet"); }
     walkMs = 0.0;
     return 0;
@@ -16828,7 +16930,7 @@ static void ApplyHeadTracking(XrTime when)
         } else if (s_on) {
             s_on = false;
             const bool skip = g_wallClimbSuppressYaw || lms == 50 || lms == 21 || lms == 22 ||
-                              g_pkBypass || g_cutsceneFlat;
+                              g_pkBypass || g_cutsceneActive;
             const int32_t diff = YawDelta(s_virt, rot[1]);
             if (!skip) {
                 rot[1] += diff;
@@ -16900,7 +17002,7 @@ static void ApplyHeadTracking(XrTime when)
             if (snapYaw != 0) {
                 g_directWorldYaw += (float)snapYaw * (6.28318531f / 65536.0f);
             }
-            if (!g_ledgeLookActive && g_pkMode == PK_NONE && !g_cutsceneFlat) {
+            if (!g_ledgeLookActive && g_pkMode == PK_NONE && !g_cutsceneActive) {
                 rot[1] = (int32_t)lroundf(g_directWorldYaw * (65536.0f / 6.28318531f)) +
                          g_lastHeadYaw * g_yawSign;
             }
@@ -17154,7 +17256,7 @@ static void AutoArm()
         // pawn" and from "blocked at the origin" - three different faults, one silence.
         const bool loud = (g_autoAttempts++ % 20) == 0;
         if (!ArmVMScan(!loud)) {
-            g_autoWait = 30;
+            g_autoWait = 5;           // was 30: up to half a second lost after the player is placed
             return;
         }
         g_autoStage = 1;
@@ -18983,7 +19085,7 @@ static P13BlockReason P13Eligibility(uintptr_t pawn, const P13HandPoseSnapshot& 
     // are still not playing as in game"). In bCinematicMode scenes the move stays Walking, so
     // nothing else here stands the hands down, and their overrides - IK targets, the borrowed
     // Hips/Swing controls, wrists, detached shoulders - would bend the scene's own animation.
-    if (g_cutsceneFlat || g_cutsceneHoldHead) return P13_CUTSCENE;
+    if (g_cutsceneActive || g_cutsceneHoldHead) return P13_CUTSCENE;
     if (g_offWeapon < 0 || g_offWeaponAnimState < 0) return P13_WEAPON_LAYOUT;
 
     uint32_t weapon = 0;
@@ -20538,9 +20640,260 @@ static void BodyShadowInvalidate()
     InterlockedIncrement(&g_bodyShadowSeq);
 }
 
+// BodyFollowHead (body_follow_head.h): this frame's shift and independent torso facing of the
+// full body under the VR head, written into `pose`. False leaves the pose alone.
+static bool BodyFollowHeadShift(uintptr_t comp, mevr::BoneMatrix* pose, bool kickActive)
+{
+    static float applied[2] = { 0, 0 };
+    static float appliedZ = 0.0f;
+    static mevr::bodyfollow::TorsoHeading torsoHeading;
+    static mevr::bodyfollow::GapHideState gapHide;
+    static mevr::bodyfollow::V3 prevPole[2];
+    static bool prevPoleOk[2] = { false, false };
+    static uintptr_t lastPawn = 0;
+    static long lastFrame = -1000, lastCutscene = -1;
+    static long frames = 0, slid = 0, failed = 0, dropped = 0, hiddenFrames = 0;
+    static float sumLen = 0.0f, maxLen = 0.0f, sumYawDeg = 0.0f, maxYawDeg = 0.0f;
+    static uint64_t lastTickMs = 0;
+    static bool haveDirectYaw = false;
+    static float prevDirectYaw = 0.0f;
+
+    const uint64_t nowMs = GetTickCount64();
+    float dt = 1.0f / 90.0f;
+    if (lastTickMs != 0 && nowMs >= lastTickMs) {
+        const float d = (float)(nowMs - lastTickMs) * 0.001f;
+        if (d > 0.001f && d <= 0.1f) dt = d;
+    }
+    lastTickMs = nowMs;
+
+    if (g_probePawn != lastPawn || g_frames - lastFrame > 30 || g_cutsceneStartFrame != lastCutscene) {
+        applied[0] = applied[1] = 0.0f;
+        appliedZ = 0.0f;
+        torsoHeading.reset();
+        gapHide.reset();
+        prevPoleOk[0] = prevPoleOk[1] = false;
+        haveDirectYaw = false;
+        lastPawn = g_probePawn;
+        lastCutscene = g_cutsceneStartFrame;
+    }
+    lastFrame = g_frames;
+    if (g_offPrimitiveLocalToWorld < 0) return false;
+
+    UE3Matrix44 l2w{};
+    RenderedHeadFrame head{};
+    if (!SafeRead(comp + g_offPrimitiveLocalToWorld, &l2w, sizeof(l2w)) || !GetRenderedHeadFrame(&head))
+        return false;
+
+    float neckWorld[3];
+    if (!mevr::bodyfollow::compPointToWorld(l2w.m, mevr::bodyfollow::origin(pose[mevr::bodyfollow::Neck]), neckWorld))
+        return false;
+
+    float fh[2] = { head.forward.x, head.forward.y };
+    float fl = sqrtf(fh[0] * fh[0] + fh[1] * fh[1]);
+    if (fl < 0.25f) {   // looking nearly straight down (or up): the head's up axis carries the facing
+        const float sgn = head.forward.z < 0.0f ? 1.0f : -1.0f;
+        fh[0] = head.up.x * sgn; fh[1] = head.up.y * sgn;
+        fl = sqrtf(fh[0] * fh[0] + fh[1] * fh[1]);
+    }
+    if (!(fl > 1e-3f)) return false;
+    const float fhUnit[2] = { fh[0] / fl, fh[1] / fl };
+    const float headYaw = atan2f(fhUnit[1], fhUnit[0]);
+    const float headPos3[3] = { head.position.x, head.position.y, head.position.z };
+
+    // A hand the VR owns stays where the IK put it; one the game owns moves with the body.
+    const bool keep[2] = {
+        g_p13LeftState.owned && g_p13LeftState.reportedReason == P13_READY,
+        g_p13RightState.owned && g_p13RightState.reportedReason == P13_READY };
+
+    // Separate torso facing: let the head turn ~45 deg freely on the neck; torso catches up on
+    // walking, hand-confirmed turns, artificial turns, or past the neck limit.
+    float deltaYaw = 0.0f;
+    float torsoYawForAnchor = headYaw;
+    mevr::bodyfollow::Rot torsoRot = mevr::bodyfollow::identityRot();
+    bool hasTorsoRot = false;
+    if (g_bodyTorsoHeading) {
+        // Use the pawn's own world yaw (Actor.Rotation.Yaw) as the composed body facing rather
+        // than LeftShoulder->RightShoulder: Faith's runfwd animation angles her shoulder bones
+        // +57.2 deg relative to her legs, which would counter-rotate her running legs 57 deg left.
+        float meshYaw = headYaw;
+        int32_t pawnRot[3]{};
+        if (g_offActorRotation >= 0 && SafeRead(g_probePawn + g_offActorRotation, pawnRot, sizeof(pawnRot))) {
+            meshYaw = mevr::bodyfollow::wrapPi((float)(int16_t)pawnRot[1] * (mevr::bodyfollow::kPi / 32768.0f));
+        } else {
+            mevr::bodyfollow::torsoWorldYawFromPose(pose, mevr::skel::BoneCount, l2w.m, &meshYaw);
+        }
+
+        float artificialYawDelta = 0.0f;
+        if (g_directWorldYawValid) {
+            const float curDirectYaw = g_directWorldYaw;
+            if (haveDirectYaw)
+                artificialYawDelta = mevr::bodyfollow::wrapPi(curDirectYaw - prevDirectYaw);
+            prevDirectYaw = curDirectYaw;
+            haveDirectYaw = true;
+        } else {
+            haveDirectYaw = false;
+        }
+
+        uint8_t ms = 0xFF;
+        if (g_offMoveState >= 0) SafeRead(g_probePawn + g_offMoveState, &ms, 1);
+        MEVR_Vec3 vel{};
+        const bool hasVel = g_offVelocity >= 0 && SafeRead(g_probePawn + g_offVelocity, &vel, sizeof(vel)) && FiniteVec(vel);
+        const float moveSpeed = hasVel ? sqrtf(vel.x * vel.x + vel.y * vel.y) : 0.0f;
+        const float moveYaw = (hasVel && moveSpeed > 1.0f) ? atan2f(vel.y, vel.x) : headYaw;
+
+        const bool disarmLive = InterlockedCompareExchange(&g_disarmActive, 0, 0) != 0;
+        const bool walkable = (ms == 1 || ms == 15);
+        const bool allowIndependent = walkable && !kickActive && !g_ledgeLookActive &&
+                                      g_pkMode == PK_NONE && !g_cutsceneActive &&
+                                      !disarmLive && !g_freeGripActive;
+
+        float lhW[3], rhW[3];
+        const bool hasL = keep[0] && mevr::bodyfollow::compPointToWorld(l2w.m, mevr::bodyfollow::origin(pose[mevr::skel::LeftHand]), lhW);
+        const bool hasR = keep[1] && mevr::bodyfollow::compPointToWorld(l2w.m, mevr::bodyfollow::origin(pose[mevr::skel::RightHand]), rhW);
+        float handsYaw = headYaw, handsWeight = 0.0f;
+        const bool hasHandsCue = mevr::bodyfollow::handsWorldYawCue(headPos3, headYaw, hasL, lhW, hasR, rhW, &handsYaw, &handsWeight);
+
+        mevr::bodyfollow::TorsoHeadingInput hin{};
+        hin.headYaw = headYaw;
+        hin.meshYaw = meshYaw;
+        hin.artificialYawDelta = artificialYawDelta;
+        hin.dt = dt;
+        hin.allowIndependent = allowIndependent;
+        hin.hasMoveVel = hasVel;
+        hin.moveSpeed = moveSpeed;
+        hin.moveYaw = moveYaw;
+        hin.hasHandsCue = hasHandsCue;
+        hin.handsYaw = handsYaw;
+        hin.handsWeight = handsWeight;
+
+        deltaYaw = torsoHeading.update(hin);
+        torsoYawForAnchor = torsoHeading.valid ? torsoHeading.torsoYaw : headYaw;
+        if (fabsf(deltaYaw) > 1e-4f)
+            hasTorsoRot = mevr::bodyfollow::worldYawToComponentRot(l2w.m, deltaYaw, &torsoRot);
+    } else {
+        torsoHeading.reset();
+        haveDirectYaw = false;
+    }
+
+    // Neck target: 3D human eye-to-neck kinematics (pitching down swings eyes forward/down around
+    // a stationary neck) + user BodyForwardCm trim along torsoFwd.
+    const float headFwd3[3] = { head.forward.x, head.forward.y, head.forward.z };
+    const float headUp3[3]  = { head.up.x, head.up.y, head.up.z };
+    float neckTarget[3];
+    mevr::bodyfollow::neckAnchorTarget3D(headPos3, headFwd3, headUp3, fhUnit, torsoYawForAnchor, (float)g_bodyForwardCm, neckTarget);
+
+    // Hide the full body (collapse to hands-only) when it drifts too far from the head instead of
+    // showing a stretched or floating torso. Never collapse during a kick (kicks use real leg bones).
+    bool justUnhid = false;
+    if (g_bodyGapHide && !kickActive) {
+        const bool wasHidden = gapHide.hidden;
+        if (gapHide.update(neckTarget, neckWorld)) {
+            if (mevr::applyBodyVisibility(pose, mevr::skel::BoneCount, mevr::BodyMode::Hands) <= 0)
+                return false;
+            applied[0] = applied[1] = 0.0f;
+            appliedZ = 0.0f;
+            torsoHeading.reset();
+            prevPoleOk[0] = prevPoleOk[1] = false;
+            ++hiddenFrames;
+            if (!wasHidden) {
+                const float hGap = sqrtf((neckTarget[0] - neckWorld[0]) * (neckTarget[0] - neckWorld[0]) +
+                                         (neckTarget[1] - neckWorld[1]) * (neckTarget[1] - neckWorld[1]));
+                const float vGap = fabsf((neckTarget[2] - 16.0f) - neckWorld[2]);
+                Log("[body-follow] big gap (horiz %.0f vert %.0f UU) - hiding body to hands-only until caught up", hGap, vGap);
+            }
+            return true;
+        }
+        if (wasHidden) {
+            justUnhid = true;
+            Log("[body-follow] gap closed - full body restored");
+        }
+    } else {
+        gapHide.reset();
+    }
+
+    // 50 UU covers BodyForwardCm trim plus run lean; past 90 the gap is not a body-under-head gap
+    // (a teleport, a respawn) and the body is left where the game put it if BodyGapHide is off.
+    float target[2] = { 0, 0 };
+    if (!mevr::bodyfollow::horizontalTarget(neckTarget, neckWorld, 50.0f, 90.0f, target)) {
+        if (++dropped == 1 || dropped % 600 == 0)
+            Log("[body-follow] neck %.0f UU from its place behind the eyes - not following (%ld frames)",
+                sqrtf((neckTarget[0]-neckWorld[0])*(neckTarget[0]-neckWorld[0]) +
+                      (neckTarget[1]-neckWorld[1])*(neckTarget[1]-neckWorld[1])), dropped);
+        target[0] = target[1] = 0.0f;
+    }
+    const float targetZ = mevr::bodyfollow::collarClearanceDropZ(head.position.z, neckWorld[2]);
+    if (justUnhid) {
+        applied[0] = target[0]; applied[1] = target[1];
+        appliedZ = targetZ;
+    } else {
+        mevr::bodyfollow::stepToward(applied, target, 6.0f);
+        const float dz = targetZ - appliedZ;
+        if (fabsf(dz) <= 3.0f) appliedZ = targetZ;
+        else appliedZ += dz > 0.0f ? 3.0f : -3.0f;
+    }
+
+    // Whole body shifts together horizontally so Spine1/Hips/legs never stick out ahead of the
+    // chest; vertical collar-clearance drop applies only to the trunk so feet stay on the floor.
+    const float upperW[3] = { applied[0], applied[1], appliedZ };
+    const float legsW[3]  = { applied[0], applied[1], 0.0f };
+    float upper[3], legs[3];
+    if (!mevr::bodyfollow::worldDeltaToComponent(l2w.m, upperW, upper) ||
+        !mevr::bodyfollow::worldDeltaToComponent(l2w.m, legsW, legs)) return false;
+
+    // Natural elbows for the tracked arms (body_follow_head.h naturalPole), smoothed a little so
+    // a controller's tremor does not shimmer the elbow.
+    mevr::bodyfollow::V3 poles[2] = {};
+    bool anyPole = false;
+    float downC[3];
+    const float downW[3] = { 0.0f, 0.0f, -1.0f };
+    if (mevr::bodyfollow::worldDeltaToComponent(l2w.m, downW, downC)) {
+        const mevr::bodyfollow::V3 down = mevr::bodyfollow::v3(downC[0], downC[1], downC[2]);
+        const mevr::bodyfollow::V3 up3 = mevr::bodyfollow::v3(upper[0], upper[1], upper[2]);
+        const mevr::bodyfollow::ArmBones arms[2] = { mevr::bodyfollow::leftArm(), mevr::bodyfollow::rightArm() };
+        const mevr::bodyfollow::Rot* rotPtr = hasTorsoRot ? &torsoRot : nullptr;
+        for (int h = 0; h < 2; ++h) {
+            mevr::bodyfollow::V3 p{};
+            if (!keep[h] || !mevr::bodyfollow::naturalPole(pose, arms[h], up3, down, 0.6f, &p, rotPtr)) {
+                prevPoleOk[h] = false;
+                // No natural pole: keep the composed bend for this arm (a zero hint is ignored).
+                continue;
+            }
+            if (prevPoleOk[h]) {
+                mevr::bodyfollow::V3 m = mevr::bodyfollow::add(mevr::bodyfollow::mul(prevPole[h], 0.65f),
+                                                               mevr::bodyfollow::mul(p, 0.35f));
+                if (mevr::bodyfollow::unit(&m)) p = m;
+            }
+            prevPole[h] = p; prevPoleOk[h] = true;
+            poles[h] = p; anyPole = true;
+        }
+    }
+    mevr::bodyfollow::Stats st;
+    if (!mevr::bodyfollow::apply(pose, mevr::skel::BoneCount, upper, legs, keep, &st,
+                                 anyPole ? poles : nullptr, hasTorsoRot ? &torsoRot : nullptr)) {
+        if (++failed == 1 || failed % 600 == 0) Log("[body-follow] arm re-solve refused this pose (%ld frames)", failed);
+        return false;
+    }
+    const float l = sqrtf(applied[0] * applied[0] + applied[1] * applied[1]);
+    const float yawDeg = fabsf(deltaYaw) * (180.0f / mevr::bodyfollow::kPi);
+    sumLen += l; if (l > maxLen) maxLen = l;
+    sumYawDeg += yawDeg; if (yawDeg > maxYawDeg) maxYawDeg = yawDeg;
+    for (int h = 0; h < 2; ++h) if (st.arm[h] == mevr::bodyfollow::ArmResult::Slid) ++slid;
+    if (++frames == 1)
+        Log("*** [body-follow] full body follows the head: forward %+d cm, shift %.1f UU, torso heading %s, gap hide %s, arms L %s R %s, natural elbows %s",
+            g_bodyForwardCm, l, g_bodyTorsoHeading ? "on" : "off", g_bodyGapHide ? "on" : "off",
+            keep[0] ? "re-solved" : "moved", keep[1] ? "re-solved" : "moved", anyPole ? "on" : "not yet");
+    if (frames % 600 == 0) {
+        Log("[body-follow] last 600 frames: shift mean %.1f max %.1f UU | torso offset mean %.1f max %.1f deg | slid %ld | gap-hidden %ld",
+            sumLen / 600.0f, maxLen, sumYawDeg / 600.0f, maxYawDeg, slid, hiddenFrames);
+        sumLen = 0.0f; maxLen = 0.0f; sumYawDeg = 0.0f; maxYawDeg = 0.0f; slid = 0; hiddenFrames = 0;
+    }
+    return true;
+}
+
 // Runs last in the pose hook, after the finger curl and the weapon-bone redirect, so the copy the
-// IK reads is the final composed pose and only the rendered one is collapsed.
-static void BodyVisibilityApply(uintptr_t comp)
+// IK reads is the final composed pose and only the rendered one is collapsed. `cutscene`: a
+// stereo cutscene - the player's visibility choice still holds, and a full body loses its legs.
+static void BodyVisibilityApply(uintptr_t comp, bool cutscene = false)
 {
     const mevr::BodyMode mode = g_bodyVisibility;
     const bool blocked = !g_motionHands || g_standardControllerActive;
@@ -20553,7 +20906,8 @@ static void BodyVisibilityApply(uintptr_t comp)
             !g_motionHands ? "  (inactive: needs MotionHands)" :
             g_standardControllerActive ? "  (inactive: gamepad mode)" : "");
     }
-    if (mode == mevr::BodyMode::Full || blocked) { BodyShadowInvalidate(); return; }
+    const bool full = mode == mevr::BodyMode::Full;
+    if (blocked || (full && !cutscene && !g_bodyFollowHead)) { BodyShadowInvalidate(); return; }
     // g_probeMesh1p is only republished from the arm update, which stops during a level load
     // while the old pawn is torn down. Write all 74 bones only while the published pawn is still
     // a live player pawn owning this exact component, so a recycled address is never collapsed.
@@ -20571,17 +20925,18 @@ static void BodyVisibilityApply(uintptr_t comp)
     // MeleeCrouch 63. Punches (Melee 17) keep the hands-only body.
     // Snatch 18 is deliberately NOT here: keeping the body for it (2026-12-05) showed Faith's whole
     // body in every disarm and did not bring the tutorial gun back.
+    bool kick = false;
     {
         uint8_t ms = 0xFF;
-        const bool kick = g_offMoveState >= 0 && SafeRead(g_probePawn + g_offMoveState, &ms, 1) &&
-                          (ms == 32 || ms == 48 || ms == 53 || ms == 62 || ms == 63);
+        kick = g_offMoveState >= 0 && SafeRead(g_probePawn + g_offMoveState, &ms, 1) &&
+               (ms == 32 || ms == 48 || ms == 53 || ms == 62 || ms == 63);
         static bool wasKick = false;
         if (kick != wasKick) {
             wasKick = kick;
             Log("[body] %s (move %u)", kick ? "kick: body left intact so the hit test sees real bones"
                                             : "kick over: hands-only body back", (unsigned)ms);
         }
-        if (kick) { BodyShadowInvalidate(); return; }
+        if (kick && !full) { BodyShadowInvalidate(); return; }
     }
 
     UE3Array32 bases{};
@@ -20608,8 +20963,42 @@ static void BodyVisibilityApply(uintptr_t comp)
 
     mevr::BoneMatrix pose[mevr::skel::BoneCount];
     memcpy(pose, origPose, sizeof(pose));
-    const int collapsed = mevr::applyBodyVisibility(pose, bases.count, mode);
-    if (collapsed <= 0) {
+    int collapsed = 0;
+    if (full) {
+        // Stereo cutscene, full body: keep the cutscene's own authored leg animations whenever
+        // they are valid; only fall back to held/collapsed legs if a scene leaves them degenerate.
+        static mevr::bodyfollow::LegHold legHold;
+        if (!cutscene) {
+            uint8_t ms = 0xFF; float speed = 1e9f;
+            if (g_offMoveState >= 0) SafeRead(g_probePawn + g_offMoveState, &ms, 1);
+            if (ms == 1 && ReadPawnGroundSpeed(&speed) && speed < 40.0f)
+                mevr::bodyfollow::captureLegs(legHold, origPose, bases.count);
+        }
+        bool authoredLegs = false;
+        bool heldLegs = false;
+        bool ok;
+        if (cutscene) {
+            authoredLegs = mevr::bodyfollow::hasValidAuthoredLegs(origPose, bases.count);
+            if (authoredLegs) {
+                ok = true; // keep origPose untouched so the cutscene's own leg animations play
+            } else {
+                heldLegs = mevr::bodyfollow::applyHeldLegs(legHold, pose, bases.count);
+                ok = heldLegs || mevr::bodyfollow::collapseLegs(pose, bases.count);
+            }
+        } else {
+            ok = BodyFollowHeadShift(comp, pose, kick);
+        }
+        if (!ok) { BodyShadowInvalidate(); return; }
+        collapsed = (cutscene && !authoredLegs && !heldLegs) ? 10 : 0;
+        static long saidScene = -1;
+        if (cutscene && saidScene != g_cutsceneStartFrame) {
+            saidScene = g_cutsceneStartFrame;
+            Log(authoredLegs ? "[body] stereo cutscene: keeping the cutscene's own authored leg animations"
+                : heldLegs   ? "[body] stereo cutscene: fallback held standing legs (scene leg bones were degenerate)"
+                             : "[body] stereo cutscene: fallback collapsed legs (no standing pose captured yet)");
+        }
+        if (cutscene && authoredLegs) { BodyShadowInvalidate(); return; }
+    } else if ((collapsed = mevr::applyBodyVisibility(pose, bases.count, mode)) <= 0) {
         static long refusals = 0;
         if (++refusals == 1 || refusals % 600 == 0)
             Log("[body] collapse refused (%d) - non-finite anchor; body left visible this frame"
@@ -20630,7 +21019,7 @@ static void BodyVisibilityApply(uintptr_t comp)
         BodyShadowInvalidate();
         return;
     }
-    if (++g_bodyCollapses == 1)
+    if (!full && ++g_bodyCollapses == 1)
         Log("*** [body] hands-only body active: %d of %d bones collapsed (%s)", collapsed,
             bases.count, mevr::bodyModeName(mode));
 }
@@ -20652,7 +21041,7 @@ static void BodyVisibilityApply(uintptr_t comp)
 // CameraJoint bone instead of a 100-170 UU vertical excursion on shots, hits or stand-ups.
 static void CameraJointPinApply(uintptr_t comp, uint32_t basesData, int basesCount)
 {
-    if (!g_cameraJointPin || !g_anchorValid || g_cutsceneFlat || g_pkMode != PK_NONE) return;
+    if (!g_cameraJointPin || !g_anchorValid || g_cutsceneActive || g_pkMode != PK_NONE) return;
     if (basesCount <= mevr::skel::CameraJoint || g_offPrimitiveLocalToWorld < 0 ||
         g_offActorLocation < 0 || g_offMoveState < 0) return;
     const uintptr_t pawn = g_playerPawn;
@@ -20765,7 +21154,13 @@ static void __fastcall Hook_UpdateSkelPose(void* self, void* edx, float deltaTim
     if (!ours) { GunApplyWeaponMeshPose(comp); return; }
     // In a flat-screen cutscene the composed pose is the game's: no hands-only collapse, finger
     // curl or weapon-bone redirect (see P13_CUTSCENE).
-    if (g_cutsceneFlat) { BodyShadowInvalidate(); return; }
+    // A stereo cutscene keeps the player's BodyVisibility (2026-12-10: with it skipped, hands
+    // mode showed the whole body and its loose legs in scenes); no finger curl or redirect.
+    if (g_cutsceneActive) {
+        if (g_cutsceneFlat) BodyShadowInvalidate();
+        else BodyVisibilityApply(comp, true);
+        return;
+    }
     // Every exit from here on - including the finger code's early returns - ends with the body
     // collapse, so it is always the last write to this frame's SpaceBases.
     struct BodyVisibilityOnExit {
@@ -23907,7 +24302,7 @@ static bool GetRenderedHeadFrame(RenderedHeadFrame* out)
     // matching BuildEyeMatrixUncached identically without PlayerCameraLocation/Rotation lag.
     XrView directViews[2]{};
     if (g_directViewMatrix && g_directViewReady && g_directWorldYawValid &&
-        !g_cutsceneFlat && g_sixDof && g_anchorValid && g_playerPawn &&
+        !g_cutsceneActive && g_sixDof && g_anchorValid && g_playerPawn &&
         g_offActorLocation >= 0 && g_offMoveState >= 0 && ReadLastValidViews(directViews)) {
         float pawnLoc[3] = { 0, 0, 0 };
         uint8_t st = 0xFF;
@@ -24171,6 +24566,11 @@ static bool g_previousCamValid=false;
 static float g_matrixPivot[3]{};
 static bool g_matrixPivotValid=false;
 static bool g_cinematicLook=false;
+// 2026-12-10, elevator buttons: a scripted look outside a cutscene (bIgnoreLookInput while
+// walking: elevator rides, tutorial stops) used to drop DirectViewMatrix to the legacy path, so
+// the game's camera animation moved the screen. With the player's own camera as view target the
+// direct view is kept instead - the headset alone turns it, as in play.
+static volatile bool g_scriptedLookDirect=false;
 static float g_cinematicYaw=0,g_cinematicPitch=0;
 static bool g_scriptedHeadInEngine=false;
 static uintptr_t g_scriptedCameraPawn=0;
@@ -24219,7 +24619,10 @@ static void SampleLivePivot()
     g_camCacheValid=true;
 
     // A cutscene on the flat screen keeps its authored camera: no head look is composed into it.
-    const bool cinematic=!g_cutsceneFlat&&CinematicHeadLookRequested()&&CurrentViewTargetIsPawn(g_playerPawn);
+    // A stereo cutscene composes the head onto the scene's camera, a CameraActor's included.
+    const bool stereoScene=g_cutsceneActive&&!g_cutsceneFlat;
+    const bool cinematic=!g_cutsceneFlat&&CinematicHeadLookRequested()&&
+        (stereoScene||CurrentViewTargetIsPawn(g_playerPawn));
     int32_t cachedRotation[3]{};
     AcquireSRWLockShared(&g_scriptedCameraLock);
     g_scriptedHeadInEngine=cinematic&&g_scriptedCameraPawn==g_playerPawn&&
@@ -24230,6 +24633,13 @@ static void SampleLivePivot()
     // The early camera hook samples the same predicted display time. Do not
     // apply the complete head offset again to its already corrected scene.
     if(!g_scriptedHeadInEngine)SampleScriptedHeadAngles(cinematic);
+    {
+        const bool keep=g_cinematicLook&&!g_cutsceneActive&&g_directViewMatrix&&
+            CurrentViewTargetIsPawn(g_playerPawn);
+        if(keep!=g_scriptedLookDirect)
+            Log("[head] scripted look %s", keep?"outside a cutscene: direct headset view kept (the game's camera animation is not shown)":"over - direct view as normal");
+        g_scriptedLookDirect=keep;
+    }
 
     if (g_livePivotValid) {
         const float dx = cl[0] - g_livePivot[0];
@@ -25653,6 +26063,12 @@ static bool  g_occTestLive = false;       // this OcclusionTest phase leaves the
 // remembered as tainted, and its answer is still forced to "visible" - so the worst case is the
 // old behaviour for that object, never a wrongly hidden one.
 bool g_stereoOcclusion = true;                // INI StereoOcclusion
+// NoCulling (default off since the 2026-12-10 headset test: "frames are off"): every occlusion query answers "visible" and the engine's
+// culling FOV is pushed to 170 degrees, so nothing in front of the eyes is ever left undrawn -
+// stereo cutscenes and scripted cameras point the game camera away from where the player looks.
+// Costs frame rate in dense areas (the 2026 StereoOcclusion measurement: about 30%).
+bool g_noCulling = false;
+static constexpr float kNoCullingFov = 170.0f;
 static IDirect3DQuery9* g_occOpen = nullptr;  // the occlusion query between BEGIN and END
 static bool g_occOpenTainted = false;
 static std::unordered_map<IDirect3DQuery9*, bool> g_occTainted;
@@ -25663,6 +26079,7 @@ static bool OverrideOcclusion()
 {
     if (g_forceVisible || g_occlusionMode == 1) return true;
     if (g_occlusionMode == 2) return false;
+    if (g_noCulling) return true;
     if (InterlockedCompareExchange(&g_dupDraws, 0, 0) == 0) return false;   // mono: engine is right
     if (g_occTest) return !g_occTestLive;        // measurement: alternate per-eye / override
     return !g_stereoOcclusion;
@@ -25904,7 +26321,7 @@ static float EyeEnvelopeLift(uint8_t st, float gameEye, float eyeStand, const fl
     static float applied = 0.0f;
     static long  engagedFrames = 0, count = 0;
     const bool onFoot = st == 1 || st == 2 || st == 11 || st == 20 || st == 29 || st == 30 || st == 91;
-    const bool live = onFoot && g_pkMode == PK_NONE && !g_cutsceneFlat && eyeStand > 1.0f &&
+    const bool live = onFoot && g_pkMode == PK_NONE && !g_cutsceneActive && eyeStand > 1.0f &&
                       std::isfinite(gameEye);
     float target = 0.0f;
     if (live) {
@@ -25930,7 +26347,7 @@ static float EyeEnvelopeLift(uint8_t st, float gameEye, float eyeStand, const fl
     } else if (engaged) {
         engaged = false;
         Log("[eyeband] let go after %ld frames: %s", engagedFrames,
-            g_cutsceneFlat ? "cutscene" : g_pkMode != PK_NONE ? "on a pipe, ledge or bar" : "move changed");
+            g_cutsceneActive ? "cutscene" : g_pkMode != PK_NONE ? "on a pipe, ledge or bar" : "move changed");
     }
     if (live && wasLive) {
         applied = target;   // exact: the band does the smoothing, not a lagging ease
@@ -26029,7 +26446,7 @@ static float EyeEnvelopeTick(float crouchLift)
 
     const bool quiet = g_frames - g_lastStartFireFrame > 180 && g_frames > g_damageHoldUntil + 180;
     const bool plausibleStand = std::isfinite(upSample) && upSample > 50.0f && upSample < 75.0f;
-    if (st == 1 && quiet && !g_cutsceneFlat && g_pkMode == PK_NONE && plausibleStand) {
+    if (st == 1 && quiet && !g_cutsceneActive && g_pkMode == PK_NONE && plausibleStand) {
         if (calmSince < 0) calmSince = g_frames;
     } else {
         calmSince = -1;
@@ -26107,7 +26524,7 @@ static bool CrouchFindCylHeight(uintptr_t pawn, uintptr_t cyl)
 static void CrouchViewHoldTick(float dt)
 {
     if (!g_crouchViewHold || !g_playerPawn || g_offCamLoc < 0 || g_offActorLocation < 0 ||
-        g_offPawnCyl < 0 || g_offMoveState < 0) {
+        g_offPawnCyl < 0 || g_offMoveState < 0 || g_cutsceneActive) {
         g_crouchHold.reset();
         return;
     }
@@ -26359,7 +26776,7 @@ static void ViewAnchorBlend(const float beforeLegacy[3], float anchorPart[3])
     bool wantBody = false;
     if (!g_viewAnchorBody) reason = "game mode";
     else if (!g_anchorValid) reason = "not learned";
-    else if (g_cutsceneFlat || st == 93) reason = "cutscene";
+    else if (g_cutsceneActive || st == 93) reason = "cutscene";
     else if (g_pkMode != PK_NONE) reason = "pipe/ledge/bar";
     else if (!readOk) reason = "pawn unreadable";
     else if (!targetZOk) reason = "crouch before cylinder known";
@@ -26386,7 +26803,7 @@ static void ViewAnchorBlend(const float beforeLegacy[3], float anchorPart[3])
     g_anchorLegacy[1] = legacy[1];
     g_anchorLegacy[2] = legacy[2];
     g_anchorBlendS = (s > 0.0f && useB) ? s : 0.0f;
-    if (s >= 0.999f && wantBody && readOk && targetZOk && g_directViewMatrix && !g_cinematicLook) {
+    if (s >= 0.999f && wantBody && readOk && targetZOk && g_directViewMatrix && (!g_cinematicLook || g_scriptedLookDirect)) {
         g_directBodyTarget[0] = pawnLoc[0];
         g_directBodyTarget[1] = pawnLoc[1];
         g_directBodyTarget[2] = targetZ_saved;
@@ -27372,9 +27789,113 @@ static void BuildEyeMatrix(float* out, int eye)
     memcpy(out, g_eyeMatCache[eye], sizeof(float) * 16);
 }
 
+// ---- stereo cutscene: the headset alone turns the view (cutscene_view.h) ----
+// Once per frame: follow the scene camera's position, and keep the yaw frame. A new cutscene
+// (g_cutsceneStartFrame changed) starts over.
+static bool StereoCutsceneEyeMatrix(float* out, int eye, const XrView views[2])
+{
+    static long sceneKey = -1, lastFrame = -1;
+    static mevr::cineview::Follower follow;
+    static float frameYaw = 0.0f, head0[3] = { 0, 0, 0 };
+    static bool ready = false;
+    static long cuts = 0;
+    if (!g_sceneMatValid) return false;
+    const XrVector3f p0 = views[0].pose.position, p1 = views[1].pose.position;
+    const float mid[3] = { 0.5f * (p0.x + p1.x), 0.5f * (p0.y + p1.y), 0.5f * (p0.z + p1.z) };
+    if (lastFrame != g_frames || sceneKey != g_cutsceneStartFrame) {
+        const bool newScene = sceneKey != g_cutsceneStartFrame;
+        lastFrame = g_frames;
+        if (newScene) { sceneKey = g_cutsceneStartFrame; follow = {}; ready = false; cuts = 0; g_cineFrameReady = false; }
+        float cam[3];
+        if (!CameraFromVP(g_sceneMat, true, cam)) return ready;
+        const bool cut = mevr::cineview::follow(follow, cam);
+        const bool ownCamera = CurrentViewTargetIsPawn(g_playerPawn);
+        if (cut) {
+            // Yaw frame: a first-person scene keeps the frame play was in; a separate camera
+            // gets its shot put in front of the head, at the start and at every cut.
+            bool aligned = false;
+            if (ownCamera && g_directWorldYawValid) { frameYaw = g_directWorldYaw; aligned = true; }
+            if (!aligned) {
+                const float fx = g_sceneMat[3], fy = g_sceneMat[7];
+                const XrQuaternionf q = views[0].pose.orientation;
+                const float qa[4] = { q.x, q.y, q.z, q.w };
+                float R[3], U[3], F0[3], F1[3];
+                mevr::XrQuatToUEBasis(qa, 0.0f, R, U, F0);
+                mevr::XrQuatToUEBasis(qa, 1.0f, R, U, F1);
+                aligned = (fx * fx + fy * fy) > 1e-8f &&
+                    mevr::cineview::alignYaw(atan2f(fy, fx), atan2f(F0[1], F0[0]), atan2f(F1[1], F1[0]), &frameYaw);
+            }
+            if (!aligned) { ready = false; g_cineFrameReady = false; return false; }
+            if (newScene || !ownCamera) { head0[0] = mid[0]; head0[1] = mid[1]; head0[2] = mid[2]; }
+            ready = true;
+            g_cineFrameYaw = frameYaw;
+            g_cineFrameKey = sceneKey;
+            g_cineFrameReady = true;
+            if (++cuts <= 8)
+                Log("[cine] stereo view %s: headset-only rotation, yaw frame %.1f deg (%s), position follows the scene camera",
+                    newScene ? "starts" : "re-aligned at a camera cut", frameYaw * 57.2957795f,
+                    ownCamera ? "Faith's own camera - play's frame kept" : "separate camera - shot put in front of the head");
+        }
+    }
+    if (!ready) return false;
+
+    float l3 = 0.0f, projA = 0.0f, projB = 0.0f;
+    const float halfX = (g_fovForce && g_targetHalfFovX > 0.0f) ? g_targetHalfFovX : g_gameHalfFovX;
+    const float halfY = (g_fovForce && g_targetHalfFovY > 0.0f) ? g_targetHalfFovY : g_gameHalfFovY;
+    if (!(halfX > 1e-4f && halfY > 1e-4f) || !mevr::ExtractProjectionDepth(g_sceneMat, &l3, &projA, &projB))
+        return false;
+    const XrVector3f pe = views[eye].pose.position;
+    const float st = g_stereoStrength;
+    // Head movement since the scene (or the cut) began, so the first frame sits on the camera.
+    const float roomOff[3] = {
+        (mid[0] + st * (pe.x - mid[0])) - head0[0],
+        (mid[1] + st * (pe.y - mid[1])) - head0[1],
+        (mid[2] + st * (pe.z - mid[2])) - head0[2]
+    };
+    float offUE[3];
+    mevr::XrRoomOffsetToUE(roomOff, g_worldScale, frameYaw, offUE);
+    const float eyePosUE[3] = { follow.p[0] + offUE[0], follow.p[1] + offUE[1], follow.p[2] + offUE[2] };
+    const XrQuaternionf qe = views[eye].pose.orientation;
+    const float qArr[4] = { qe.x, qe.y, qe.z, qe.w };
+    if (!mevr::BuildDirectEyeMatrix(eyePosUE, qArr, frameYaw, tanf(halfX), tanf(halfY), l3, projA, projB, out))
+        return false;
+    g_eyeMatDirect[eye] = true;
+    VrScopeCaptureEye(eye, out, eyePosUE);
+    return true;
+}
+
 static void BuildEyeMatrixUncached(float* out, int eye)
 {
     if (eye == 0 || eye == 1) g_eyeMatDirect[eye] = false;
+    if ((eye == 0 || eye == 1) && g_cutsceneActive && !g_cutsceneFlat) {
+        XrView cineViews[2]{};
+        bool haveCine = false;
+        if (g_drawnViewsValid) {
+            cineViews[0] = g_drawnViews[0]; cineViews[1] = g_drawnViews[1]; haveCine = true;
+        } else if (g_predTime && g_xrSession != XR_NULL_HANDLE && g_xrSpace != XR_NULL_HANDLE) {
+            // Locate fresh views and latch them into g_drawnViews so Present submits the exact
+            // same orientation the stereo cutscene frame was rendered with (no roll/reprojection gap).
+            uint32_t vc = 0;
+            XrViewState vs{ XR_TYPE_VIEW_STATE };
+            XrViewLocateInfo vli{ XR_TYPE_VIEW_LOCATE_INFO };
+            vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+            const XrTime poseT = g_predTime + g_predPeriod;
+            vli.displayTime = poseT;
+            vli.space = g_xrSpace;
+            for (int e = 0; e < 2; ++e) cineViews[e] = { XR_TYPE_VIEW };
+            if (XR_SUCCEEDED(xrLocateViews(g_xrSession, &vli, &vs, 2, &vc, cineViews)) &&
+                vc == 2 && (vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT)) {
+                g_drawnViews[0] = cineViews[0];
+                g_drawnViews[1] = cineViews[1];
+                g_drawnViewsValid = true;
+                PublishLastValidViews(cineViews);
+                InterlockedExchange64(&g_renderPoseTime, (LONGLONG)poseT);
+                haveCine = true;
+            }
+        }
+        if (!haveCine) haveCine = ReadLastValidViews(cineViews);
+        if (haveCine && StereoCutsceneEyeMatrix(out, eye, cineViews)) return;
+    }
     static bool loggedDirect = false;
     // Direct VR source of truth: build each eye's world->clip matrix directly from Faith's
     // capsule + OpenXR eye quaternion (g_drawnViews[eye]) and UE3's extracted depth constants.
@@ -27386,7 +27907,7 @@ static void BuildEyeMatrixUncached(float* out, int eye)
         directViews[1] = g_drawnViews[1];
         haveDirectViews = true;
     } else if (g_directViewMatrix && g_directViewReady && g_directWorldYawValid &&
-               !g_cutsceneFlat && !g_cinematicLook && g_sixDof && (eye == 0 || eye == 1)) {
+               !g_cutsceneActive && (!g_cinematicLook || g_scriptedLookDirect) && g_sixDof && (eye == 0 || eye == 1)) {
         // If a frame rejected all c0 uploads (e.g. during slow-mo), locate fresh eye poses for
         // this display period rather than dropping back to the lagged legacy g_sceneMat path.
         if (g_predTime && g_xrSession != XR_NULL_HANDLE && g_xrSpace != XR_NULL_HANDLE) {
@@ -27410,7 +27931,7 @@ static void BuildEyeMatrixUncached(float* out, int eye)
     }
 
     if (g_directViewMatrix && g_directViewReady && haveDirectViews && g_directWorldYawValid &&
-        !g_cutsceneFlat && !g_cinematicLook && g_sixDof && (eye == 0 || eye == 1)) {
+        !g_cutsceneActive && (!g_cinematicLook || g_scriptedLookDirect) && g_sixDof && (eye == 0 || eye == 1)) {
         float l3 = 0.0f, projA = 0.0f, projB = 0.0f;
         const float halfX = (g_fovForce && g_targetHalfFovX > 0.0f) ? g_targetHalfFovX : g_gameHalfFovX;
         const float halfY = (g_fovForce && g_targetHalfFovY > 0.0f) ? g_targetHalfFovY : g_gameHalfFovY;
@@ -27453,7 +27974,7 @@ static void BuildEyeMatrixUncached(float* out, int eye)
             }
         }
     }
-    if (loggedDirect && g_directViewMatrix && eye == 0 && !g_cutsceneFlat && g_pkMode == PK_NONE) {
+    if (loggedDirect && g_directViewMatrix && eye == 0 && !g_cutsceneActive && g_pkMode == PK_NONE) {
         static long lastFallbackLog = -200;
         if (g_frames - lastFallbackLog >= 60) {
             lastFallbackLog = g_frames;
@@ -28055,6 +28576,7 @@ static HRESULT STDMETHODCALLTYPE Hook_DrawIndexed(IDirect3DDevice9* dev, D3DPRIM
 {
     DrawHookTimer drawCostTimer;
     PerfNoteDraw(dev);
+    InterlockedIncrement(&g_drawsThisFrame);
     SunDrawCapture sunCapture(dev,3,primCount);
     EffectPassCapture passCapture(dev, "Indexed", primCount);
     CaptureEffectDraw(dev,primCount,0,nullptr,numVerts,"Indexed");
@@ -29035,7 +29557,7 @@ static void RoomscaleGroundTruthGameTick(uintptr_t pawn)
         g_rwBlockedNow = false;
         return;
     }
-    if (g_menuBlocksGameplay || g_cutsceneFlat || g_pkMode != PK_NONE) {
+    if (g_menuBlocksGameplay || g_cutsceneActive || g_pkMode != PK_NONE) {
         g_rwWalkableNow = false;
         g_rwBlockedNow = false;
         return;
@@ -29982,6 +30504,9 @@ static bool ReadFlag(uintptr_t obj, const FlagRef& f, uint32_t* out)
 static bool CinematicHeadLookRequested()
 {
     if(!g_headTracking||!g_playerCtl)return false;
+    // Stereo cutscene: the scene owns Controller.Rotation and the camera; the player keeps head
+    // look as a render-side rotation on top, whatever flags the scene happens to set.
+    if(g_cutsceneActive&&!g_cutsceneFlat)return true;
     bool ignoreLook=false;
     for(int i=0;i<g_gateCount;++i) {
         const bool lookGate=!_stricmp(g_gates[i].name,"bIgnoreLookInput");
@@ -31224,6 +31749,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(IDirect3DDevice9* dev, const RECT*
     AudioProbeReport();
     g_sunTrace.Finish();
     long f = InterlockedIncrement(&g_frames);
+    InterlockedExchange(&g_drawsLastFrame, InterlockedExchange(&g_drawsThisFrame, 0));
     if (f == 1) {
         Log("*** first Present - the game is rendering. This is the frame hook everything later hangs off.");
         DescribeBackbuffer(dev);
@@ -31458,7 +31984,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(IDirect3DDevice9* dev, const RECT*
             const float needVert = tanf(g_targetHalfFovY) * aspectFull;  // to cover our vertical
             const float needHorz = tanf(g_targetHalfFovX);               // to cover our horizontal
             const float t = ((needVert > needHorz) ? needVert : needHorz) * 1.15f;
-            const float want = atanf(t) * 2.0f * 57.29578f;
+            const float want = g_noCulling ? kNoCullingFov : atanf(t) * 2.0f * 57.29578f;
             flatForcing = true; flatWant = want;
             // The genuine engine value, captured before the first force so standdown can give
             // it back. Only a reading far from our own forced constant qualifies - after a
@@ -32675,6 +33201,14 @@ static void LoadSettingsFile()
             Log("[cfg]   AudioDevice = \"%s\"%s", g_audioDevice,
                 g_audioDevice[0] ? "  (game sound pinned to the first output containing this)" : "  (Windows default)");
             applied++;
+        } else if (_stricmp(key, "NoCulling") == 0) {
+            if (SettingBool(val, &b)) {
+                g_noCulling = b;
+                Log("[cfg]   NoCulling = %s%s", b ? "on" : "off",
+                    b ? "  (every occlusion query visible, culling FOV 170 deg - nothing in view is culled; slower in dense areas)"
+                      : "  (normal culling: StereoOcclusion and the fitted culling FOV)");
+                applied++;
+            } else { Log("[cfg]   NoCulling '%s' is not a boolean - ignored", val); rejected++; }
         } else if (_stricmp(key, "StereoOcclusion") == 0) {
             if (SettingBool(val, &b)) {
                 g_stereoOcclusion = b;
@@ -32791,7 +33325,7 @@ static void LoadSettingsFile()
             if (SettingBool(val, &b)) {
                 g_stickJumpTurn = b;
                 Log("[cfg]   StickJumpTurn = %s%s", b ? "on" : "off",
-                    b ? "  (right stick up = jump, down = quick turn; pad pitch is spent)" : "");
+                    b ? "  (right stick up = jump, down = crouch / slide; pad pitch is spent)" : "");
                 applied++;
             } else { Log("[cfg]   StickJumpTurn '%s' is not a boolean - ignored", val); rejected++; }
         } else if (_stricmp(key, "Parkour") == 0) {
@@ -33139,7 +33673,7 @@ static void LoadSettingsFile()
     // GripToGrip back off.
     if (g_gripToGrip && !g_stickJumpTurn) {
         g_stickJumpTurn = true;
-        Log("[cfg]   ^ StickJumpTurn forced ON: GripToGrip leaves jump and quick turn with"
+        Log("[cfg]   ^ StickJumpTurn forced ON: GripToGrip leaves jump and crouch with"
             " nowhere else to go");
     }
     free(buf);
@@ -33176,6 +33710,23 @@ static void LoadSettings()
     Log("[cfg]   Resolution = auto -> %ux%u  (headset last wanted %ux%u an eye%s)",
         g_forceResW, g_forceResH, g_autoEyeW, g_autoEyeH,
         eyeW != g_autoEyeW ? ", capped at 1728 an eye - type a size to go higher" : "");
+    // ⚠️ The cap never LOWERS what the game already has. 2026-12-06: a tester's TdEngine.ini held
+    // 4992x2808 (their headset's full width, from an earlier mod) and Auto rewrote it to 3456x1944 -
+    // under half the pixels, and the first thing they reported was "visuals look worse with the
+    // same settings". A larger 16:9 size, no more than 10% wider than the headset asks for (the
+    // runtime's request drifts between launches: the same tester's went 2496 -> 2368 an eye), is
+    // kept as it is. To go back down, type a size (Resolution = 3456x1944).
+    if (eyeW != g_autoEyeW) {
+        UINT iniW = 0, iniH = 0;
+        if (ReadEngineResolution(&iniW, &iniH) && iniW > g_forceResW &&
+            iniW * 10 <= g_autoEyeW * 2 * 11 && iniH * 16 == iniW * 9) {
+            Log("[cfg]   Resolution: TdEngine.ini already has %ux%u, above the cap - kept, not"
+                " lowered (type Resolution = %ux%u for the capped size)",
+                iniW, iniH, g_forceResW, g_forceResH);
+            g_forceResW = iniW;
+            g_forceResH = iniH;
+        }
+    }
     char what[256] = "";
     const bool ok = SyncEngineResolution(g_forceResW, g_forceResH, what, sizeof(what));
     Log("[cfg]   Resolution: %s", what);

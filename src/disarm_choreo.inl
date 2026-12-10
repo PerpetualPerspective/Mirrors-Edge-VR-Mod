@@ -620,7 +620,7 @@ static void DisarmChoreoGameplayTick(uintptr_t pawn, uint32_t weapon)
         if (pawn != g_disarmSessionPawn) why = "the player pawn changed (death or reload)";
         else if (!world || world != g_disarmSessionWorld) why = "the world changed";
         else if (healthOk && health <= 0) why = "the player died";
-        else if (!g_disarmChoreo || !g_motionHands || g_cutsceneFlat || !CurrentViewTargetIsPawn(pawn))
+        else if (!g_disarmChoreo || !g_motionHands || g_cutsceneActive || !CurrentViewTargetIsPawn(pawn))
             why = "the disarm became unavailable (setting, cutscene or view change)";
         if (why) {
             DisarmEndSession(pawn, world, why, true);
@@ -651,7 +651,7 @@ static void DisarmChoreoGameplayTick(uintptr_t pawn, uint32_t weapon)
     if (!active) {
         uintptr_t candidate = 0;
         bool late = false;
-        const bool eligible = g_disarmChoreo && g_motionHands && !g_cutsceneFlat &&
+        const bool eligible = g_disarmChoreo && g_motionHands && !g_cutsceneActive &&
                               g_xrState == XR_SESSION_STATE_FOCUSED && CurrentViewTargetIsPawn(pawn);
         if (eligible && weapon == 0 && BhMetadataReady()) {
             uint8_t state = 0;

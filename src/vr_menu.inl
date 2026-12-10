@@ -42,7 +42,7 @@ enum MenuId {
     MJumpPower, MWallJumpAssist, MOneHandMantle, MClimbSmooth,
     // Physical interactions (physical_interactions.inl), page 14.
     MDoorBarge, MBalanceInput, MBalanceGain, MHapticBalance, MLandingRoll, MReachToUse, MFreeGrip,
-    MSpeedVignette, MFallVignette, MGestureHints, MMoveHeading, MSouthpaw, MBodyVisibility,
+    MSpeedVignette, MFallVignette, MGestureHints, MMoveHeading, MSouthpaw, MBodyVisibility, MBodyForward,
     MHeightPlayMode, MHeightFloorAlign, MHeightFineTune, MHeightCrouchRatio, MViewAnchor, MSeatedMode,
     MPageControls,
     MBack, MDone, MConfirmReset, MPageHands, MPageComfort, MPageGraphics, MPageCalibration, MPageTrouble,
@@ -91,6 +91,7 @@ static const MenuItem kMenuComfort[] = {
 };
 static const MenuItem kMenuGraphics[] = {
     {MBodyVisibility,"BODY VISIBILITY","SHOW HANDS ONLY, HANDS AND FOREARMS, OR FAITH'S FULL BODY"},
+    {MBodyForward,"BODY FORWARD","SHIFT FULL BODY FORWARD OR BACK FROM YOUR EYES. DEFAULT -18 CM"},
     {MFpsCap,"FRAME CAP","UNLIMITED REMOVES ENGINE CAP; XR STILL PACES FRAMES"},
     {MResolution,"RESOLUTION","RESTART REQUIRED. AUTO USES YOUR HEADSET"},
     {MFlatCutscene,"CUTSCENES","FLAT: ON THEATRE SCREEN, B SKIPS. STEREO: FULL 3D"},
@@ -150,6 +151,7 @@ static int MenuParentPage() {
 static void MenuMessage(const char* message) { strcpy_s(g_menuStatus,message); }
 static bool MenuBlockedItem(MenuId id) {
     if(id==MArm || id==MGuns || id==MMelee || id==MParkour || id==MBodyVisibility) return !g_motionHands||g_standardControllerActive;
+    if(id==MBodyForward) return !g_motionHands||g_standardControllerActive||g_bodyVisibility!=mevr::BodyMode::Full||!g_bodyFollowHead;
     if(id==MGunAll || id==MGunDefaultHand || id==MGunWeight || id==MGunRecoil || id==MGunRumble || id==MGunCycle) return !g_motionHands||g_standardControllerActive||!g_menuGuns;
     if(id==MCrouch) return !g_motionHands || !g_menuArm||g_standardControllerActive;
     if(id==MJumpMode || id==MSwingEffort || id==MStickWalkOnly || id==MHapticStroke || id==MJumpPower) return !g_motionHands || !g_menuArm||g_standardControllerActive;
@@ -214,6 +216,10 @@ static bool VrMenuLoadSetting(const char* key,const char* val) {
     }
     if(!_stricmp(key,"BodyVisibility"))return mevr::parseBodyMode(val,&g_bodyVisibility);
     if(!_stricmp(key,"ShoulderDetach")){if(!SettingBool(val,&b))return false;g_shoulderDetach=b;return true;}
+    if(!_stricmp(key,"BodyFollowHead")){if(!SettingBool(val,&b))return false;g_bodyFollowHead=b;return true;}
+    if(!_stricmp(key,"BodyForwardCm")){if(!MenuParseNumber(val,-35.f,15.f,&v)||floorf(v)!=v)return false;g_bodyForwardCm=(int)v;return true;}
+    if(!_stricmp(key,"BodyTorsoHeading")){if(!SettingBool(val,&b))return false;g_bodyTorsoHeading=b;return true;}
+    if(!_stricmp(key,"BodyGapHide")){if(!SettingBool(val,&b))return false;g_bodyGapHide=b;return true;}
     if(!_stricmp(key,"ViewAnchor")) {
         if(!_stricmp(val,"body")){g_viewAnchorBody=true;return true;}
         if(!_stricmp(val,"game")){g_viewAnchorBody=false;return true;}
@@ -355,6 +361,10 @@ static bool SaveMenuSettings() {
     edits.push_back({"SeatedHeightOffsetMm",std::to_string(g_heightCfg.seatedOffsetMm)});
     number("CrouchDropFraction",g_heightCfg.crouchDropFraction);
     edits.push_back({"BodyVisibility",mevr::bodyModeName(g_bodyVisibility)});
+    boolean("BodyFollowHead",g_bodyFollowHead);
+    edits.push_back({"BodyForwardCm",std::to_string(g_bodyForwardCm)});
+    boolean("BodyTorsoHeading",g_bodyTorsoHeading);
+    boolean("BodyGapHide",g_bodyGapHide);
     { char maskBuf[16]; g_hintTracker.formatMask(maskBuf,sizeof(maskBuf)); edits.push_back({"HintsRetired",maskBuf}); }
     FlatScreenSaveEdits(&edits);
     for(int h=0;h<2;++h)for(int a=0;a<5;++a) {
@@ -419,18 +429,24 @@ static void VrMenuReticleTick() {
     // HUD visibility must work without combat hooks, hand tracking or Quest input.
     // If MenuFindPauseOffsets ran before TdSPHUD was loaded (e.g. during a flat intro cutscene),
     // flag/textures stayed -1; retry once TdSPHUD is live on the player controller.
-    uint32_t hud=0,bits=0;
-    if(!g_playerCtl||g_menuHudOffset<0||
-       !SafeU32(g_playerCtl+g_menuHudOffset,&hud)||!LooksLikeRigObject(hud,"TdSPHUD"))return;
-    if(g_menuReticleOffset<0 || !g_menuReticleMask) {
+    // ⚠️ The retry comes BEFORE the HUD lookup. It used to sit after it, so a first resolve that
+    // ran mid-load and came back with myHUD = -1 as well (2026-12-08: HUD, flag, pauser and the
+    // frame smoothing all -1) could never retry: the crosshair stayed on and pause detection was
+    // blind for the whole run. Any missing field retries, once a controller exists.
+    if(g_playerCtl && (g_menuHudOffset<0 || g_menuReticleOffset<0 || !g_menuReticleMask ||
+                       g_menuPauserOffset<0)) {
         static int s_reticleRetries=0;
         static long s_reticleRetryFrame=-1000;
-        if(s_reticleRetries<5 && g_frames-s_reticleRetryFrame>=120) {
+        if(s_reticleRetries<8 && g_frames-s_reticleRetryFrame>=120) {
             s_reticleRetryFrame=g_frames;
             ++s_reticleRetries;
+            Log("[hud] engine metadata incomplete - resolving again (try %d of 8)",s_reticleRetries);
             VrMenuResolveEngine();
         }
     }
+    uint32_t hud=0,bits=0;
+    if(!g_playerCtl||g_menuHudOffset<0||
+       !SafeU32(g_playerCtl+g_menuHudOffset,&hud)||!LooksLikeRigObject(hud,"TdSPHUD"))return;
     if(g_menuReticleOffset<0||!g_menuReticleMask||
        !SafeU32(hud+g_menuReticleOffset,&bits))return;
     const uint32_t wanted=g_showReticle?bits&~g_menuReticleMask:bits|g_menuReticleMask;
@@ -497,8 +513,8 @@ static void MenuResetGestures() {
     HapticSend(0,0,0);HapticSend(1,0,0); // no rumble left running under the panel
     g_gripValue[0]=g_gripValue[1]=0;
     g_padSentLX=g_padSentLY=g_padSentRX=0;
-    g_stickJump.asserted=g_stickTurn.asserted=false;
-    g_stickJump.armed=g_stickTurn.armed=false;
+    g_stickJump.asserted=false;
+    g_stickJump.armed=false;
     g_combatGripDetector.reset();
     InterlockedExchange(&g_combatGripAcquiredWeapon,0); // require a fresh squeeze before release-to-drop
     InterlockedExchange(&g_combatHeldMask,0);
@@ -647,6 +663,7 @@ static void MenuRestoreDefaults() {
     g_sessionAutoEyeHeightM=0.f;g_localCalibratedBaseline=false;
     g_floorOracle.invalidate();g_crouchDebounce.reset();
     g_bodyVisibility=mevr::BodyMode::Hands;
+    g_bodyFollowHead=true;g_bodyForwardCm=-18;g_bodyTorsoHeading=true;g_bodyGapHide=true;
     g_hintTracker.resetAll();g_hintSavedMask=0;
     g_pkMantleDetector.reset();g_vignetteFilter.reset();g_vignetteStrength=0;
     FlatScreenRestoreDefaults();
@@ -726,6 +743,7 @@ static void MenuActivate(MenuId id,int delta) {
         case MMoveHeading:g_moveHeading=(g_moveHeading+delta+2)%2;break;
         case MSouthpaw:g_southpaw=choose(g_southpaw);break;
         case MBodyVisibility:g_bodyVisibility=(mevr::BodyMode)(((int)g_bodyVisibility-delta+3)%3);break;
+        case MBodyForward:g_bodyForwardCm=(std::max)(-35,(std::min)(15,g_bodyForwardCm+delta));break;
         case MSeatedMode:case MHeightPlayMode:HeightApplySeatedToggle(choose(g_seatedMode));break;
         case MHeightFloorAlign:g_heightCfg.floorHeightAlign=choose(g_heightCfg.floorHeightAlign);break;
         case MHeightFineTune:
@@ -872,6 +890,8 @@ static void MenuValue(MenuId id,char* out,size_t cap) {
         case MBodyVisibility:word=g_bodyVisibility==mevr::BodyMode::Full?"FULL BODY":
             g_bodyVisibility==mevr::BodyMode::Forearms?"FOREARMS":"HANDS";
             if(MenuBlockedItem(id)){sprintf_s(out,cap,"%s (INACTIVE)",word);word=nullptr;}break;
+        case MBodyForward:
+            sprintf_s(out,cap,"%+d CM%s",g_bodyForwardCm,MenuBlockedItem(id)?" (INACTIVE)":"");break;
         case MHeightPlayMode:word=g_seatedMode?"SEATED":"STANDING";break;
         case MCalibrateHeight:
             if(g_heightCapture.isActive())sprintf_s(out,cap,"HOLD %.0f%%",(double)(g_captureHoldProgress*100.f));
@@ -1121,6 +1141,7 @@ static void MenuRasterize(int count,const MenuItem* items,const char values[][64
             if(MenuBlockedItem(selectedId)) {
                 if(selectedId==MTurnSpeed)help="SELECT SMOOTH TURNING TO ADJUST ITS SPEED.";
                 else if(selectedId==MSnapAngle)help="SELECT SNAP TURNING TO ADJUST ITS ANGLE.";
+                else if(selectedId==MBodyForward)help="SELECT FULL BODY VISIBILITY TO ADJUST BODY FORWARD.";
                 else if(selectedId==MHeightFloorAlign)help="UNAVAILABLE WITHOUT OPENXR STAGE FLOOR SPACE.";
                 else if(g_standardControllerActive&&selectedId!=MFast)help="MOTION FEATURES RESUME WHEN YOU SWITCH BACK TO QUEST.";
                 else help="INACTIVE: ENABLE THE PARENT FEATURE FIRST. YOUR CHOICE IS REMEMBERED.";
@@ -1174,7 +1195,7 @@ static int VrMenuLayers(XrTime when, XrCompositionLayerQuad* outLayers, int maxL
     const bool showHint=hintBanner[0]!='\0';
     if(!g_menuOpen && !g_menuFps && !showHint){g_menuLastQuadValid=false;return 0;}
     if(maxLayers<=0 || !MenuEnsureSwapchain()){g_menuLastQuadValid=false;return 0;}
-    int count=0;const auto* items=MenuItems(&count);
+    int count=0;const auto* items=MenuItems(&count);if(count>12)count=12;
     std::string signature=g_menuStatus;signature+=std::to_string(g_menuPage)+":"+std::to_string(g_menuRow);
     signature+=g_menuOpen?"OPEN_ME":"HUD_ME";
     char fpsText[48];sprintf_s(fpsText,"%.0f FPS",(double)fps);
@@ -1187,7 +1208,7 @@ static int VrMenuLayers(XrTime when, XrCompositionLayerQuad* outLayers, int maxL
         signature+=liveSig;
     }
     if(showHint){signature+="|H:";signature+=hintBanner;signature+="|C:";signature+=std::to_string(hintRgb);}
-    char values[9][64]{};for(int i=0;i<count;++i){MenuValue(items[i].id,values[i],sizeof(values[i]));signature+=values[i];}
+    char values[12][64]{};for(int i=0;i<count;++i){MenuValue(items[i].id,values[i],sizeof(values[i]));signature+=values[i];}
     if(signature!=g_menuLastImage) {
         MenuRasterize(count,items,values,(g_menuOpen||g_menuFps)?fpsText:"",showHint?hintBanner:nullptr,hintRgb);
         g_ctx11->UpdateSubresource(g_menuUpload,0,nullptr,g_menuPixels.data(),kMenuW*4,0);

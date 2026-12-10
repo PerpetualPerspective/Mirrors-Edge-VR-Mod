@@ -959,7 +959,7 @@ static void TakedownTick(uintptr_t player, uint32_t weapon, uint32_t world, floa
         if (player != g_td.player) why = "the player pawn changed (death or reload)";
         else if (!world || world != g_td.world) why = "the world changed";
         else if (healthOk && health <= 0) why = "the player died";
-        else if (!g_disarmChoreo || !g_disarmTakedown || !g_motionHands || g_cutsceneFlat || !CurrentViewTargetIsPawn(player))
+        else if (!g_disarmChoreo || !g_disarmTakedown || !g_motionHands || g_cutsceneActive || !CurrentViewTargetIsPawn(player))
             why = "the takedown became unavailable (setting, cutscene or view change)";
         if (why) { TdEnd(player, world, why, false); return; }
     }
