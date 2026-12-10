@@ -33,9 +33,11 @@ $script:State = [ordered]@{
     installedAt      = ''
 }
 
-$script:LatestRelease = $null   # @{ tag; name; published; body; zipName; zipUrl; zipSize; htmlUrl }
-$script:Busy          = $false
-$script:ActiveClient  = $null
+$script:LatestRelease   = $null   # @{ tag; name; published; body; zipName; zipUrl; zipSize; htmlUrl }
+$script:DownloadRelease = $null
+$script:DownloadZipPath = ''
+$script:Busy            = $false
+$script:ActiveClient    = $null
 
 # ---- Persistence ----
 
@@ -342,6 +344,7 @@ $lblTitle.AutoSize = $true
 $form.Controls.Add($lblTitle)
 
 $lblSub = New-Object System.Windows.Forms.Label
+$lblSub.UseMnemonic = $false
 $lblSub.Text = "Launcher & GitHub Auto-Updater  |  $script:RepoOwner/$script:RepoName"
 $lblSub.Font = $fontSub
 $lblSub.ForeColor = $colMuted
@@ -712,6 +715,10 @@ function Start-DownloadAndInstall {
     $dlPath = Join-Path ([System.IO.Path]::GetTempPath()) ("MirrorsEdgeVR-" + ($rel.tag -replace '[^A-Za-z0-9._-]', '_') + '.zip')
     if (Test-Path -LiteralPath $dlPath) { Remove-Item -Force -LiteralPath $dlPath -ErrorAction SilentlyContinue }
 
+    # Store in $script: scope so PowerShell 5.1 WinForms/WebClient async event handlers see them.
+    $script:DownloadRelease = $rel
+    $script:DownloadZipPath = $dlPath
+
     Set-Busy $true "Downloading $($rel.zipName)..."
     $progress.Style = 'Blocks'
     $progress.Value = 0
@@ -726,11 +733,15 @@ function Start-DownloadAndInstall {
         $progress.Value = $pct
         $gotMb = [math]::Round($e.BytesReceived / 1MB, 2)
         $totMb = if ($e.TotalBytesToReceive -gt 0) { [math]::Round($e.TotalBytesToReceive / 1MB, 2) } else { 0 }
-        $lblStatus.Text = if ($totMb -gt 0) { "Downloading $($rel.zipName)... $gotMb / $totMb MB ($pct%)" } else { "Downloading $($rel.zipName)... $gotMb MB" }
+        $zName = if ($script:DownloadRelease) { $script:DownloadRelease.zipName } else { 'update' }
+        $lblStatus.Text = if ($totMb -gt 0) { "Downloading $zName... $gotMb / $totMb MB ($pct%)" } else { "Downloading $zName... $gotMb MB" }
     })
 
     $wc.add_DownloadFileCompleted({
         param($sender, $e)
+        $zipFile = $script:DownloadZipPath
+        $dlRel   = $script:DownloadRelease
+        $tag     = if ($dlRel) { $dlRel.tag } else { 'latest' }
         try {
             if ($e.Cancelled) {
                 Set-Busy $false 'Download cancelled.'
@@ -739,17 +750,20 @@ function Start-DownloadAndInstall {
             if ($e.Error) {
                 throw $e.Error
             }
-            $lblStatus.Text = "Installing $($rel.tag) into $($script:State.gameBinDir)..."
+            if (-not $zipFile -or -not (Test-Path -LiteralPath $zipFile)) {
+                throw "Downloaded archive not found."
+            }
+            $lblStatus.Text = "Installing $tag into $($script:State.gameBinDir)..."
             $progress.Style = 'Marquee'
             [System.Windows.Forms.Application]::DoEvents()
 
-            Install-FromZip -zipPath $dlPath -binDir $script:State.gameBinDir -versionLabel $rel.tag
+            Install-FromZip -zipPath $zipFile -binDir $script:State.gameBinDir -versionLabel $tag
             $progress.Style = 'Blocks'
             $progress.Value = 100
-            Set-Busy $false "Installed $($rel.tag) successfully (mevr.ini preserved)."
+            Set-Busy $false "Installed $tag successfully (mevr.ini preserved)."
             Refresh-Status
             [System.Windows.Forms.MessageBox]::Show(
-                "Mirror's Edge VR $($rel.tag) has been installed!`n`nFolder: $($script:State.gameBinDir)`nYour existing mevr.ini settings were preserved.",
+                "Mirror's Edge VR $tag has been installed!`n`nFolder: $($script:State.gameBinDir)`nYour existing mevr.ini settings were preserved.",
                 "Update Complete", 'OK', 'Information'
             ) | Out-Null
         } catch {
@@ -761,7 +775,9 @@ function Start-DownloadAndInstall {
                 "Mirror's Edge VR", 'OK', 'Error'
             ) | Out-Null
         } finally {
-            if (Test-Path -LiteralPath $dlPath) { Remove-Item -Force -LiteralPath $dlPath -ErrorAction SilentlyContinue }
+            if ($zipFile -and (Test-Path -LiteralPath $zipFile)) {
+                Remove-Item -Force -LiteralPath $zipFile -ErrorAction SilentlyContinue
+            }
         }
     })
 
