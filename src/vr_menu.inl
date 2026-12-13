@@ -15,6 +15,8 @@ static bool VrMenuSuppressesPauseFlat() { return g_menuOpen || g_menuClosing || 
 static bool VrMenuOwnsTheatre() { return g_menuOpen && g_menuFromTheatre; }
 static bool g_menuArm = true, g_menuGuns = true, g_menuMelee = true, g_menuParkour = true;
 static bool g_menuFps = false, g_menuEx = true, g_menuLens = false;
+// D3D9Ex = auto survives a save unless the player changes the option here (see g_exAuto).
+static bool g_menuExAuto = true;
 static bool g_showReticle=false;
 static int g_menuHudOffset=-1,g_menuReticleOffset=-1;
 static uint32_t g_menuReticleMask=0;
@@ -278,7 +280,7 @@ static bool VrMenuLoadSetting(const char* key,const char* val) {
 }
 static void VrMenuInitializeSettings() {
     g_menuArm=g_armSwing;g_menuGuns=g_pistolHands;g_menuMelee=g_motionPunch;g_menuParkour=g_parkour;
-    g_menuEx=g_wantEx;g_menuLens=g_lensFlares;
+    g_menuEx=g_wantEx;g_menuExAuto=g_exAuto;g_menuLens=g_lensFlares;
     if(g_resAuto)g_menuResolution="auto";
     else if(g_forceResW) {char v[48];sprintf_s(v,"%ux%u",g_forceResW,g_forceResH);g_menuResolution=v;}
     else g_menuResolution="off";
@@ -331,7 +333,7 @@ static bool SaveMenuSettings() {
     boolean("FreeGrip",g_freeGripCfg.enabled);
     boolean("LockAnimPitch",!MenuAnimPreference(0));boolean("LockAnimRoll",!MenuAnimPreference(1));boolean("LockAnimYaw",!MenuAnimPreference(2));
     edits.push_back({"FrameCap",g_fpsCap==0?"unlimited":std::to_string((int)g_fpsCap)});
-    edits.push_back({"Resolution",g_menuResolution});boolean("LensFlares",g_menuLens);boolean("D3D9Ex",g_menuEx);
+    edits.push_back({"Resolution",g_menuResolution});boolean("LensFlares",g_menuLens);edits.push_back({"D3D9Ex",g_menuExAuto?"auto":(g_menuEx?"force":"off")});
     boolean("FastCapture",g_fastCapture);boolean("ShowFPS",g_menuFps);boolean("Debug",g_debug && g_overlay);
     boolean("MotionHandsDebug",g_motionHandsDebug);boolean("ArmSwingDebug",g_armSwingDebug);boolean("ParkourDebug",g_parkourDebug);
     number("MenuWidth",g_menuSize);number("MenuDistance",g_menuDistance);
@@ -647,7 +649,7 @@ static void MenuRestoreDefaults() {
     g_freeGripCfg.enabled=true;
     g_physBalanceInput=mevr::phys::BalanceInput::All;g_physBalanceGain=1.f;
     MenuAnimPreference(0)=MenuAnimPreference(1)=MenuAnimPreference(2)=false;
-    g_fpsCap=0;g_menuResolution="auto";g_menuLens=false;g_menuEx=true;g_fastCapture=true;
+    g_fpsCap=0;g_menuResolution="auto";g_menuLens=false;g_menuEx=true;g_menuExAuto=true;g_fastCapture=true;
     g_debug=false;g_overlay=true;g_motionHandsDebug=g_armSwingDebug=g_parkourDebug=false;
     g_menuSize=1.1f;g_menuDistance=1.5f;g_menuFps=false;
     g_controllerMode=0;g_snapTurning=false;g_smoothTurnSpeed=1;g_snapTurnAngle=45;
@@ -828,7 +830,7 @@ static void MenuActivate(MenuId id,int delta) {
             g_menuResolution=values[(index+delta+7)%7];g_menuRestart=true;break;
         }
         case MLens:g_menuLens=choose(g_menuLens);g_menuRestart=true;break;
-        case MEx:g_menuEx=choose(g_menuEx);g_menuRestart=true;break;
+        case MEx:g_menuEx=choose(g_menuEx);g_menuExAuto=false;g_menuRestart=true;break;
         case MFast:g_fastCapture=choose(g_fastCapture);break;
         case MDebug:g_debug=choose(g_debug&&g_overlay);g_overlay=g_debug;break;
         case MLogging:g_motionHandsDebug=g_armSwingDebug=g_parkourDebug=choose(g_motionHandsDebug||g_armSwingDebug||g_parkourDebug);break;

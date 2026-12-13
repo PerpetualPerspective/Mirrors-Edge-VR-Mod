@@ -604,6 +604,11 @@ LockAnimYaw   = on
 ; Ask Windows for a D3D9Ex device instead of the plain one the game requests. Everything below
 ; depends on it: a shared surface is an Ex feature, so D3D9Ex = off also forces FastCapture off.
 ;
+; auto (the default) uses Ex everywhere EXCEPT on an AMD GPU. On AMD the Ex device makes the
+; game run at 12-23 fps for the first 20-30 seconds after every load, and plain D3D9 is faster
+; there overall even with the slower frame grab. force = Ex on any GPU, off = plain D3D9
+; everywhere. on is read as auto, because older versions wrote "on" into every mevr.ini.
+;
 ; No hotkey, and there cannot be one - see the note at the top. If the game will not start or
 ; renders nothing at all, this is the first thing to turn off.
 ;
@@ -611,7 +616,7 @@ LockAnimYaw   = on
 ; setting. It exists for the case where the game fails before it gets far enough to be worth
 ; editing anything, and because an empty file can be created from a file manager without
 ; opening a text editor.
-D3D9Ex = on
+D3D9Ex = auto
 
 ; Copy the frame on the GPU rather than dragging it through system memory. About ten times
 ; faster, and the only thing that could go wrong with it is tearing - two devices share one

@@ -140,7 +140,7 @@ enum {
 // It exists for one reason: mevr.log is the whole diagnostic channel, and a pasted log that
 // cannot say which build produced it turns every bug report into a round trip. Logged in the
 // header, above everything, so it survives truncation from either end.
-#define MEVR_VERSION "0.2.2-alpha"
+#define MEVR_VERSION "0.4.1-alpha"
 #include "build_identity.inl"
 #include "flat_screen_math.h"   // pure flat-screen placement and menu-pad logic
 #include "cutscene_state.h"     // pure cutscene theatre decisions
@@ -413,25 +413,33 @@ static void ArchivePreviousLog()
 // _Printf_format_string_ is not decoration: build.ps1 runs /analyze and fails the build on
 // C6067 and its family, because a format string that disagrees with its arguments is the
 // defect that has actually cost this codebase time - it presented as a startup hang.
+//
+// The file is opened once and kept open. Opening and closing it per line cost 0.13 ms a line
+// (measured 2026-12-13, 2000 lines), against 0.003 ms for the write alone - and a fight logs
+// one to three lines a frame, on the game thread as well as the render thread. WriteFile hands
+// the bytes to the OS cache, so a crash of the game loses nothing already logged.
+// FILE_SHARE_DELETE keeps a second launch able to archive (rename) the log, as before.
+static HANDLE g_logHandle = INVALID_HANDLE_VALUE;
+
 static void Log(_Printf_format_string_ const char* fmt, ...)
 {
     if (!g_logPath[0] || !g_lockReady) return;
 
-    char line[1024];
+    char line[1026];   // 1024 of text, then CR LF
     va_list ap;
     va_start(ap, fmt);
-    int n = _vsnprintf_s(line, _TRUNCATE, fmt, ap);
+    int n = _vsnprintf_s(line, 1024, _TRUNCATE, fmt, ap);
     va_end(ap);
     if (n < 0) n = (int)strlen(line);
+    line[n] = '\r'; line[n + 1] = '\n';
 
     EnterCriticalSection(&g_lock);
-    HANDLE h = CreateFileW(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ,
-                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE) {
+    if (g_logHandle == INVALID_HANDLE_VALUE)   // first line, or the open failed last time
+        g_logHandle = CreateFileW(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                  nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (g_logHandle != INVALID_HANDLE_VALUE) {
         DWORD written = 0;
-        WriteFile(h, line, (DWORD)n, &written, nullptr);
-        WriteFile(h, "\r\n", 2, &written, nullptr);
-        CloseHandle(h);
+        WriteFile(g_logHandle, line, (DWORD)n + 2, &written, nullptr);
     }
     LeaveCriticalSection(&g_lock);
 }
@@ -959,14 +967,24 @@ static bool InitXR()
     IDXGIFactory1* fac = nullptr;
     if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&fac))) { Log("[xr] no DXGI factory"); return false; }
     IDXGIAdapter1* ad = nullptr; IDXGIAdapter1* chosen = nullptr;
+    DXGI_ADAPTER_DESC1 chosenDesc{};
     for (UINT i = 0; fac->EnumAdapters1(i, &ad) != DXGI_ERROR_NOT_FOUND; ++i) {
         DXGI_ADAPTER_DESC1 d{}; ad->GetDesc1(&d);
         if (d.AdapterLuid.LowPart == req.adapterLuid.LowPart &&
-            d.AdapterLuid.HighPart == req.adapterLuid.HighPart) { chosen = ad; break; }
+            d.AdapterLuid.HighPart == req.adapterLuid.HighPart) { chosen = ad; chosenDesc = d; break; }
         ad->Release();
     }
     fac->Release();
     if (!chosen) { Log("[xr] no adapter matched the runtime's LUID"); return false; }
+    // Which GPU the headset's frames go through. On a PC with two GPUs this must be the same one
+    // the game renders on (the [device] GPU line), or the shared-surface fast path cannot work.
+    {
+        char name[128] = "";
+        WideCharToMultiByte(CP_UTF8, 0, chosenDesc.Description, -1, name, sizeof(name), nullptr, nullptr);
+        // No VRAM figure: DedicatedVideoMemory is a SIZE_T, and a 32-bit process is told a
+        // clamped value (both a 16 GB and a 32 GB card read "3072 MB"), which only misleads.
+        Log("[xr] runtime GPU: %s (vendor 0x%04X)", name, chosenDesc.VendorId);
+    }
 
     D3D_FEATURE_LEVEL want[] = { D3D_FEATURE_LEVEL_11_0 }, got{};
     HRESULT hr = D3D11CreateDevice(chosen, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
@@ -8773,8 +8791,53 @@ static float ArmSwingDeflection(XrTime when, float physX, float physY)
                               !g_freeGripActive && !g_cutsceneActive && g_feelMoveState == 1;
         const bool stickBack = physY < -0.25f;
         g_jogStrideCfg.enabled = g_jogStrideOn;
+        // Which part of groundOk stopped a stride in progress - the detector only sees the bool.
+        static int s_jogStopSeated = 0, s_jogStopCrouch = 0, s_jogStopParkour = 0, s_jogStopGrip = 0,
+                   s_jogStopCutscene = 0, s_jogStopMove = 0, s_jogLastMove = -1;
+        if (!groundOk && g_jogStride.inProgress()) {
+            if (g_seatedMode) ++s_jogStopSeated;
+            else if (g_swingCrouching) ++s_jogStopCrouch;
+            else if (g_pkMode != PK_NONE) ++s_jogStopParkour;
+            else if (g_freeGripActive) ++s_jogStopGrip;
+            else if (g_cutsceneActive) ++s_jogStopCutscene;
+            else { ++s_jogStopMove; s_jogLastMove = g_feelMoveState; }
+        }
         const float jogDefl = g_jogStride.update((double)when * 1e-9, neckY, g_crouchBaselineY,
                                                  groundOk, stickBack, g_padWalkFloor, g_jogStrideCfg);
+        // Jog-in-place report, every 5 s when anything happened - always on (not behind
+        // ArmSwingDebug), because "jogging felt off" otherwise leaves nothing in the log to read.
+        {
+            static double s_jogReportAt = 0.0;
+            const double nowS = (double)when * 1e-9;
+            if (s_jogReportAt <= 0.0) s_jogReportAt = nowS + 5.0;
+            if (nowS >= s_jogReportAt) {
+                s_jogReportAt = nowS + 5.0;
+                const mevr::JogStats& st = g_jogStride.stats;
+                int events = 0;
+                for (int i = 0; i < mevr::kJogEventCount; ++i) events += st.n[i];
+                if (events > 0 || st.activeSec > 0.0) {
+                    Log("[jog] 5 s: driving %.1f s, %d steps, bounce %.1f cm (%.1f-%.1f, need %.1f-%.1f),"
+                        " step rate %.2f Hz (full sprint at %.2f) | missed: too small %d, too big %d, too fast %d,"
+                        " lapsed %d | stopped by: not walking %d (last move %d), crouching %d, crouch cut-off %d"
+                        " (deepest dip %.1f of %.1f cm), parkour %d, grip %d, cutscene %d, seated %d,"
+                        " stick back %d, hitch %d",
+                        st.activeSec, st.n[mevr::kJogStep],
+                        st.ampN ? 100.0f * st.ampSum / st.ampN : 0.0f,
+                        st.ampN ? 100.0f * st.ampMin : 0.0f, 100.0f * st.ampMax,
+                        100.0f * g_jogStrideCfg.minBounceM, 100.0f * g_jogStrideCfg.maxBounceM,
+                        st.hzN ? st.hzSum / st.hzN : 0.0f, g_jogStrideCfg.sprintCadenceHz,
+                        st.n[mevr::kJogTooSmall], st.n[mevr::kJogTooBig], st.n[mevr::kJogTooSoon],
+                        st.n[mevr::kJogTimeout],
+                        s_jogStopMove, s_jogLastMove, s_jogStopCrouch, st.n[mevr::kJogCrouchCut],
+                        100.0f * st.dipMax, 100.0f * g_jogStrideCfg.crouchCutoffM,
+                        s_jogStopParkour, s_jogStopGrip, s_jogStopCutscene, s_jogStopSeated,
+                        st.n[mevr::kJogStickBack], st.n[mevr::kJogHitch]);
+                }
+                g_jogStride.stats.clear();
+                s_jogStopSeated = s_jogStopCrouch = s_jogStopParkour = s_jogStopGrip =
+                    s_jogStopCutscene = s_jogStopMove = 0;
+            }
+        }
         if (jogDefl > live) {
             live = jogDefl;
             g_swingDeflection = jogDefl;
@@ -14303,6 +14366,32 @@ static void LateReanchorP13Pose(uintptr_t pawn, P13PoseSnapshot* pose)
 void PkVerifyProcessEvent();   // route A rung 3, defined far below with the vtable work
 void PkAskCanShimmy();         // ...and rung 4, the read-only comparison
 
+// Where the arm hook's own time goes, step by step. The hook runs on the GAME thread, so every
+// millisecond here is one the render thread waits for. The total doubled in fights (2.3 -> 4.4 ms
+// here, 6 -> 12 ms on a tester's slower CPU, 2026-12-10/13 logs) and nothing named the step, so
+// each one is timed and the 600-call report lists them, costliest first. Steps a call returns
+// before reaching simply add nothing; means are per call either way.
+enum ArmStep {
+    kArmRestore, kArmCombatInit, kArmCombat, kArmPipe, kArmPhys, kArmRoomscale, kArmCensus,
+    kArmPoseRead, kArmReanchor, kArmHandPos, kArmShoulders, kArmWrists, kArmCombatReport,
+    kArmContinuity, kArmFingers, kArmSkelRetry, kArmStepCount
+};
+static const char* const kArmStepName[kArmStepCount] = {
+    "restore", "combat-init", "combat", "pipe", "phys", "roomscale", "census",
+    "pose-read", "reanchor", "hand-pos", "shoulders", "wrists", "combat-report",
+    "continuity", "fingers", "skel-retry"
+};
+static double g_armStepSum[kArmStepCount] = {}, g_armStepMax[kArmStepCount] = {};
+
+template <class F> static inline void ArmStepTimed(ArmStep step, F&& fn)
+{
+    const double t = NowMs();
+    fn();
+    const double d = NowMs() - t;
+    g_armStepSum[step] += d;
+    if (d > g_armStepMax[step]) g_armStepMax[step] = d;
+}
+
 struct ArmUpdateTiming {
     double started = NowMs(), gameMs = 0.0;
     ~ArmUpdateTiming() {
@@ -14316,7 +14405,23 @@ struct ArmUpdateTiming {
             Log("[perf] arm update over %ld calls: mod mean/max %.2f/%.2f ms,"
                 " game mean %.2f ms, total max %.2f ms", samples,
                 modSum / samples, modMax, gameSum / samples, totalMax);
+            // Costliest first; steps under 0.01 ms mean are left out to keep the line short.
+            int order[kArmStepCount];
+            for (int i = 0; i < kArmStepCount; ++i) order[i] = i;
+            std::sort(order, order + kArmStepCount,
+                      [](int a, int b) { return g_armStepSum[a] > g_armStepSum[b]; });
+            char line[768]; size_t len = (size_t)snprintf(line, sizeof(line),
+                "[perf]   arm steps mean/max ms:");
+            for (int k = 0; k < kArmStepCount && len < sizeof(line); ++k) {
+                const int i = order[k];
+                const double mean = g_armStepSum[i] / samples;
+                if (mean < 0.01) continue;
+                len += (size_t)snprintf(line + len, sizeof(line) - len, " %s %.2f/%.2f",
+                                        kArmStepName[i], mean, g_armStepMax[i]);
+            }
+            Log("%s", line);
             samples = 0; modSum = gameSum = modMax = totalMax = 0.0;
+            for (int i = 0; i < kArmStepCount; ++i) g_armStepSum[i] = g_armStepMax[i] = 0.0;
         }
     }
 };
@@ -14330,27 +14435,30 @@ static void __fastcall Hook_Update1pArms(void* self, void* edx, void* stack, voi
     // weapon, or root-offset ownership for this tick.
     // Dedicated hand rotation borrows SwingControl after shoulder detachment has established its
     // frame topology. Unwind in exact reverse order so the game always receives the authored tree.
-    RestoreDedicatedHandForearmOverridesBeforeGame(reinterpret_cast<uintptr_t>(self));
-    RestoreWristRotationOverridesBeforeGame(reinterpret_cast<uintptr_t>(self));
-    RestoreDetachedArmOverridesBeforeGame(reinterpret_cast<uintptr_t>(self));
-    RestoreMotionHandPositionOverridesBeforeGame(reinterpret_cast<uintptr_t>(self));
+    const uintptr_t pawn = reinterpret_cast<uintptr_t>(self);
+    ArmStepTimed(kArmRestore, [&] {
+        RestoreDedicatedHandForearmOverridesBeforeGame(pawn);
+        RestoreWristRotationOverridesBeforeGame(pawn);
+        RestoreDetachedArmOverridesBeforeGame(pawn);
+        RestoreMotionHandPositionOverridesBeforeGame(pawn);
+    });
     const double gameStarted = NowMs();
     g_origUpdate1pArms(self, edx, stack, result);
     timing.gameMs = NowMs() - gameStarted;
     if (g_menuBlocksGameplay || g_standardControllerActive) return;
-    InitializeCombatHooks(reinterpret_cast<uintptr_t>(self));
-    CombatGameplayTick(reinterpret_cast<uintptr_t>(self));
-    PkPipeGameTick(reinterpret_cast<uintptr_t>(self));
-    PhysGameTick(reinterpret_cast<uintptr_t>(self));
-    RoomscaleGroundTruthGameTick(reinterpret_cast<uintptr_t>(self));
+    ArmStepTimed(kArmCombatInit, [&] { InitializeCombatHooks(pawn); });
+    ArmStepTimed(kArmCombat,     [&] { CombatGameplayTick(pawn); });
+    ArmStepTimed(kArmPipe,       [&] { PkPipeGameTick(pawn); });
+    ArmStepTimed(kArmPhys,       [&] { PhysGameTick(pawn); });
+    ArmStepTimed(kArmRoomscale,  [&] { RoomscaleGroundTruthGameTick(pawn); });
 
     // These are exploratory comparisons only; gameplay does not use their results.
     // Their full GObjects scans stalled the first ledge grab for 2.7 seconds.
     extern bool g_geomCensus;
-    if (g_geomCensus) {
+    if (g_geomCensus) ArmStepTimed(kArmCensus, [&] {
         PkVerifyProcessEvent();
         PkAskCanShimmy();
-    }
+    });
 
     static volatile LONG calls = 0;
     const LONG call = InterlockedIncrement(&calls);
@@ -14359,20 +14467,21 @@ static void __fastcall Hook_Update1pArms(void* self, void* edx, void* stack, voi
 
     if (!g_motionHands) return;
     P13PoseSnapshot pose{};
-    ReadP13PoseSnapshot(&pose);   // an unreadable snapshot remains invalid and releases ownership
-    LateReanchorP13Pose(reinterpret_cast<uintptr_t>(self), &pose);
-    ApplyMotionHandPosition(reinterpret_cast<uintptr_t>(self), pose);
-    ApplyDetachedShoulders(reinterpret_cast<uintptr_t>(self), pose);
-    ApplyWristRotations(reinterpret_cast<uintptr_t>(self), pose);
-    ReportCombatState(reinterpret_cast<uintptr_t>(self));
-    MonitorArmContinuity(reinterpret_cast<uintptr_t>(self), pose);
+    // An unreadable snapshot remains invalid and releases ownership.
+    ArmStepTimed(kArmPoseRead,     [&] { ReadP13PoseSnapshot(&pose); });
+    ArmStepTimed(kArmReanchor,     [&] { LateReanchorP13Pose(pawn, &pose); });
+    ArmStepTimed(kArmHandPos,      [&] { ApplyMotionHandPosition(pawn, pose); });
+    ArmStepTimed(kArmShoulders,    [&] { ApplyDetachedShoulders(pawn, pose); });
+    ArmStepTimed(kArmWrists,       [&] { ApplyWristRotations(pawn, pose); });
+    ArmStepTimed(kArmCombatReport, [&] { ReportCombatState(pawn); });
+    ArmStepTimed(kArmContinuity,   [&] { MonitorArmContinuity(pawn, pose); });
     // Last, so the finger span it reads has every override this frame already applied to it.
-    ProbeFingerBones(reinterpret_cast<uintptr_t>(self));
+    ArmStepTimed(kArmFingers,      [&] { ProbeFingerBones(pawn); });
     // The pose hook (body visibility, finger curl) is derived once at startup. If that GObjects
     // walk lands in a level teardown it finds nothing ("ForceSkelUpdate refused ... matches=0",
     // 2026-11-27) and the body stays visible all session. Retry from the game thread until it
     // succeeds: every ~300 frames, at most 20 times.
-    if (!g_skelPoseProbed) {
+    if (!g_skelPoseProbed) ArmStepTimed(kArmSkelRetry, [&] {
         static long s_skelRetryAt = 0;
         static int  s_skelRetries = 0;
         if (s_skelRetries < 20 && g_frames - s_skelRetryAt >= 300) {
@@ -14381,7 +14490,7 @@ static void __fastcall Hook_Update1pArms(void* self, void* edx, void* stack, voi
             Log("[hands-f1] pose hook not installed yet - retry %d/20", s_skelRetries);
             ProbeUpdateSkelPose();
         }
-    }
+    });
 }
 
 // Memoized once it succeeds. The census below walks up to 3000 UObjects and prints its own
@@ -31269,6 +31378,18 @@ static void DescribeBackbuffer(IDirect3DDevice9* dev)
         Log("[device] BehaviorFlags=0x%08lX  adapter=%u  DeviceType=%d  focusWindow=%p",
             (unsigned long)cp.BehaviorFlags, cp.AdapterOrdinal, (int)cp.DeviceType,
             (void*)cp.hFocusWindow);
+        // The GPU the game renders on: D3D9 uses the one driving the main display. Flags 0 skips
+        // the slow WHQL check; this only reads the driver's name.
+        IDirect3D9* d3d = nullptr;
+        if (SUCCEEDED(dev->GetDirect3D(&d3d)) && d3d) {
+            D3DADAPTER_IDENTIFIER9 id{};
+            if (SUCCEEDED(d3d->GetAdapterIdentifier(cp.AdapterOrdinal, 0, &id)))
+                Log("[device] game GPU: %s (vendor 0x%04lX, driver %u.%u.%u.%u)", id.Description,
+                    (unsigned long)id.VendorId,
+                    HIWORD(id.DriverVersion.HighPart), LOWORD(id.DriverVersion.HighPart),
+                    HIWORD(id.DriverVersion.LowPart), LOWORD(id.DriverVersion.LowPart));
+            d3d->Release();
+        }
     }
 }
 
@@ -32193,6 +32314,14 @@ static HRESULT STDMETHODCALLTYPE Hook_Reset(IDirect3DDevice9* dev, D3DPRESENT_PA
 static IDirect3D9Ex* g_d3d9ExObj  = nullptr;   // non-null once we have swapped the factory
 static bool          g_wantEx     = true;      // cleared by the opt-out file  (g_devIsEx is
                                                // declared with the frame grab, which also needs it)
+// D3D9Ex = auto (the default): Ex everywhere EXCEPT on an AMD GPU. Measured 2026-12-13 on a
+// Radeon AI PRO R9700: the MANAGED -> DEFAULT|DYNAMIC translation below leaves the game's
+// textures where AMD's driver keeps DYNAMIC ones, and for the first 20-30 s after every load the
+// game's GPU time ran at 28-65 ms a frame (12-23 fps) against 4 ms on the plain device. Settled,
+// plain D3D9 was also faster there (60-82 fps against 50-65) despite the slower frame grab.
+// NVIDIA does not show it. D3D9Ex = force puts Ex on any GPU; off forces plain D3D9; on is
+// read as auto (see the setting's parser for why).
+static bool          g_exAuto     = true;
 static LONG          g_remapTex   = 0, g_remapVB = 0, g_remapIB = 0;
 static LONG          g_remapVol   = 0, g_remapCube = 0;
 static LONG          g_remapFails = 0;
@@ -32826,10 +32955,28 @@ extern "C" IDirect3D9* WINAPI Direct3DCreate9(UINT SDKVersion)
         pfn_Create9Ex fnEx = (pfn_Create9Ex)Real("Direct3DCreate9Ex");
         IDirect3D9Ex* ex = nullptr;
         if (fnEx && SUCCEEDED(fnEx(SDKVersion, &ex)) && ex) {
-            g_d3d9ExObj = ex;
-            d3d = (IDirect3D9*)ex;
-            Log("[ex] Direct3DCreate9Ex used in place of Direct3DCreate9 -> IDirect3D9Ex* %p",
-                (void*)ex);
+            // Auto: ask the factory which GPU drives the main display (the one D3D9 renders on)
+            // and stand down on AMD. Decided once; the game creates two factories.
+            static int s_autoVerdict = -1;   // -1 undecided, 0 keep Ex, 1 plain on AMD
+            if (g_exAuto && s_autoVerdict < 0) {
+                D3DADAPTER_IDENTIFIER9 id{};
+                const bool known = SUCCEEDED(ex->GetAdapterIdentifier(D3DADAPTER_DEFAULT, 0, &id));
+                s_autoVerdict = (known && id.VendorId == 0x1002) ? 1 : 0;
+                Log("[ex] D3D9Ex = auto: main-display GPU %s (vendor 0x%04lX) -> %s", known ? id.Description : "unknown",
+                    known ? (unsigned long)id.VendorId : 0ul,
+                    s_autoVerdict ? "plain D3D9 (AMD keeps translated textures in slow memory after"
+                                    " every load; the frame grab takes the slower path)"
+                                  : "D3D9Ex");
+            }
+            if (g_exAuto && s_autoVerdict == 1) {
+                ex->Release();
+                ex = nullptr;
+            } else {
+                g_d3d9ExObj = ex;
+                d3d = (IDirect3D9*)ex;
+                Log("[ex] Direct3DCreate9Ex used in place of Direct3DCreate9 -> IDirect3D9Ex* %p",
+                    (void*)ex);
+            }
         } else {
             Log("[ex] Direct3DCreate9Ex unavailable - using the plain factory");
         }
@@ -33580,12 +33727,25 @@ static void LoadSettingsFile()
             // only place the choice can be made, which is exactly why it belongs in the file
             // rather than behind Debug: a machine where the Ex device misbehaves needs the way
             // out to be reachable by someone who is playing, not developing.
-            if (SettingBool(val, &b)) {
-                g_wantEx = b;
-                Log("[cfg]   D3D9Ex = %s%s", b ? "on" : "off",
-                    b ? "" : "  (plain D3D9 - also forces the slow frame grab, which needs Ex)");
+            // ⚠️ "on" means AUTO. Before 0.4.1 every mevr.ini carried "D3D9Ex = on" - it was the
+            // shipped default and every VR-menu save wrote it - and updates keep the player's ini.
+            // Read literally, every AMD player who updated would keep the slow device. A player
+            // who truly wants Ex on any GPU writes "force".
+            if (_stricmp(val, "auto") == 0) {
+                g_wantEx = true; g_exAuto = true;
+                Log("[cfg]   D3D9Ex = auto  (Ex, except plain D3D9 on an AMD GPU)");
                 applied++;
-            } else { Log("[cfg]   D3D9Ex '%s' is not a boolean - ignored", val); rejected++; }
+            } else if (_stricmp(val, "force") == 0) {
+                g_wantEx = true; g_exAuto = false;
+                Log("[cfg]   D3D9Ex = force  (Ex on any GPU, AMD included)");
+                applied++;
+            } else if (SettingBool(val, &b)) {
+                g_wantEx = b; g_exAuto = b;
+                Log("[cfg]   D3D9Ex = %s%s", b ? "on" : "off",
+                    b ? "  (read as auto: Ex, except plain D3D9 on an AMD GPU - write force to insist)"
+                      : "  (plain D3D9 - also forces the slow frame grab, which needs Ex)");
+                applied++;
+            } else { Log("[cfg]   D3D9Ex '%s' is not auto, force, on or off - ignored", val); rejected++; }
         } else if (_stricmp(key, "PerfTiming") == 0) {
             if (SettingBool(val, &b)) {
                 g_perfTiming = b;
@@ -33781,6 +33941,11 @@ BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID)
                 " asked for and did not get", g_remapFails);
         }
         Log("=== detached ===");
+        if (g_lockReady) {
+            EnterCriticalSection(&g_lock);
+            if (g_logHandle != INVALID_HANDLE_VALUE) { CloseHandle(g_logHandle); g_logHandle = INVALID_HANDLE_VALUE; }
+            LeaveCriticalSection(&g_lock);
+        }
     }
     return TRUE;
 }

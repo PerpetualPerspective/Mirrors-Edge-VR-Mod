@@ -1,4 +1,4 @@
-MIRROR'S EDGE VR - v0.4.0-alpha
+MIRROR'S EDGE VR - v0.4.1-alpha
 
 Native stereo rendering and 6-DOF head tracking for Mirror's Edge (2008), with
 controller-driven hands, guns, melee, locomotion, and parkour.
